@@ -61,12 +61,31 @@ final class Trial: NSObject {
                 return NSApp.terminate(nil)
             }
             if text == "flight" { return await flight() }
+            // Cuts off answers of the real Claude Code and asks again. It uses a little of the plan.
+            if text == "cut" { await cut(); return NSApp.terminate(nil) }
             // What is said while it works, with an AI that only pretends. Nothing is clicked or sent.
             if text == "queue" { await queue(); return NSApp.terminate(nil) }
             if text == "hands" { await hands() } else { await ask(text) }
             session.close()
             NSApp.terminate(nil)
         }
+    }
+    private func cut() async {
+        setlinebuf(stdout)
+        let ai = ClaudeCode(instructions: Steps.instructions, tool: Steps.schema, model: nil)
+        defer { ai.close() }
+        let none: Thinker.Act = { _ in ("Not done, this is a test.", nil) }
+        do {
+            print("first:", try await ai.ask("Answer with only the word ready.", shot: nil, act: none, said: { _ in }))
+            for (wait, word) in [(0, "plum"), (30, "lamp"), (400, "coin"), (1500, "frog")] {
+                let old = Task { try await ai.ask("The secret word is \(word). Write 200 words about a boat.", shot: nil, act: none, said: { _ in }) }
+                try await Task.sleep(for: .milliseconds(wait))
+                old.cancel()
+                let start = Date()
+                let answer = try await ai.ask("What was the last secret word? Answer with only that word.", shot: nil, act: none, said: { _ in })
+                print("cut after \(wait) ms:", answer, String(format: "in %.2f s", Date().timeIntervalSince(start)))
+            }
+        } catch { print("failed:", error.localizedDescription) }
     }
     private final class Slow: Thinker, @unchecked Sendable {
         var models: [(id: String, name: String)] = [], model: String?, fast = true, charges = true

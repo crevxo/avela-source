@@ -9,7 +9,12 @@ final class ClaudeCode: Thinker {
     ]
     var model: String? { didSet { if model != oldValue { hangUp() } } }
     var fast = false
-    let charges = true
+    /// The person decides whether it may begin before they have finished.
+    var charges: Bool { !Self.startsEarly }
+    static var startsEarly: Bool {
+        get { UserDefaults.standard.object(forKey: "startsEarly") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "startsEarly") }
+    }
 
     private let instructions: String
     private let makeWire: (_ model: String, _ instructions: String) throws -> Wire
@@ -19,6 +24,12 @@ final class ClaudeCode: Thinker {
     private var last: (asked: String, answered: String)?
     /// The answer that is being waited for. Only one at a time.
     private var waiting: CheckedContinuation<String, Error>?
+    /// Counts requests and messages, so that an old one can't touch a newer one.
+    private var request = 0, message = 0
+    /// An answer was cut off, and the end of it hasn't come yet.
+    private var ending = false
+    /// The one before was cut off, which the next one should know.
+    private var cut = false
     private var said: (String) -> Void = { _ in }
     private var part = "", heard = ContinuousClock.now
     private static let patience = Duration.seconds(90)
@@ -112,7 +123,22 @@ final class ClaudeCode: Thinker {
             Task { @MainActor in if let self, self.life == mine { self.hangUp() } }
         })
         self.wire = wire
-        (asked, pictures) = (0, 0)
+        (asked, pictures, ending, cut) = (0, 0, false, false)
+    }
+    /// Ends the answer that is being written. It stays open and remembers the rest.
+    private func cutOff() {
+        guard let old = waiting else { return }
+        (waiting, ending) = (nil, true)
+        wire?.send(["type": "control_request", "request_id": "cut-\(message)", "request": ["subtype": "interrupt"]])
+        old.resume(throwing: CancellationError())
+    }
+    /// The end of that takes a hundredth of a second. One that never comes means it hangs.
+    private func ended() async throws {
+        let began = ContinuousClock.now, mine = life
+        while ending, life == mine {
+            if began.duration(to: .now) > .seconds(1) { return hangUp(CancellationError()) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
     }
     /// The next request begins with a new one.
     private func hangUp(_ error: Error = Trouble("Claude Code stopped. Try again.")) {
@@ -129,12 +155,17 @@ final class ClaudeCode: Thinker {
     }
 
     func ask(_ text: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
-        if waiting != nil { hangUp(CancellationError()) }
+        cutOff()
+        request += 1
+        let me = request
+        try await ended()
         if asked >= Mind.maxTurns || pictures >= Keyed.maxPictures { hangUp() }
         try start()
         self.said = said
-        let request = text, mine = life
+        let words = text, mine = life
         var text = text
+        if cut { text = "(The person cut off what came before this, so it may not be done.)\n\n" + text }
+        cut = false
         if asked == 0, let last { text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)" }
         var picture = shot, seen = shot?.jpeg, rounds = 0, mistakes = 0
         asked += 1
@@ -144,7 +175,7 @@ final class ClaudeCode: Thinker {
                 guard let steps = Self.steps(in: answer) else {
                     let reply = Self.isNothing(answer) ? "" : answer.trimmingCharacters(in: .whitespacesAndNewlines)
                     if !reply.isEmpty { said(reply) }
-                    last = (request, reply)
+                    last = (words, reply)
                     return reply
                 }
                 rounds += 1
@@ -163,10 +194,9 @@ final class ClaudeCode: Thinker {
                 try Task.checkCancellation()
             }
         } catch {
-            last = (request, "(stopped)")
-            // It could still be writing, and that would end up in the next answer.
-            if life == mine { hangUp(CancellationError()) }
-            if error is CancellationError { try? start() }
+            guard me == request else { throw error }
+            last = (words, "(stopped)")
+            if error is CancellationError { cut = true } else if life == mine { hangUp(CancellationError()) }
             throw error
         }
     }
@@ -180,20 +210,21 @@ final class ClaudeCode: Thinker {
         }
         parts.append(["type": "text", "text": text])
         (part, heard) = ("", .now)
-        let mine = life
+        message += 1
+        let mine = message
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { next in
                 waiting = next
                 wire.send(["type": "user", "message": ["role": "user", "content": parts] as JSON])
                 Task { [weak self] in
-                    while let self, self.life == mine, self.waiting != nil {
+                    while let self, self.message == mine, self.waiting != nil {
                         if self.heard.duration(to: .now) > Self.patience { return self.hangUp(Trouble("Claude is taking too long to answer. Try again.")) }
                         try? await Task.sleep(for: .seconds(2))
                     }
                 }
             }
         } onCancel: {
-            Task { @MainActor in if self.life == mine { self.hangUp(CancellationError()) } }
+            Task { @MainActor in if self.message == mine { self.cutOff() } }
         }
     }
 
@@ -201,6 +232,11 @@ final class ClaudeCode: Thinker {
 
     private func receive(_ event: JSON) {
         heard = .now
+        if ending {
+            // What is left of the one that was cut off.
+            if event["type"] as? String == "result" { ending = false }
+            return
+        }
         switch event["type"] as? String {
         case "stream_event":
             let inner = event["event"] as? JSON

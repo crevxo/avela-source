@@ -41,6 +41,7 @@ struct Settings: View {
     @State private var menuBar = false
     @State private var updates = true
     @State private var chats = Chats.on
+    @State private var early = ClaudeCode.startsEarly
     /// Some copies can't replace themselves.
     @State private var works = Updater.works
     @State private var newer: String?
@@ -84,6 +85,11 @@ struct Settings: View {
             if maker == .chatGPT {
                 row("Fast answers", "Uses more of your plan") {
                     Toggle("Fast answers", isOn: Binding { fast } set: { fast = $0; desk.setFast($0) })
+                }
+            }
+            if maker == .claudeCode {
+                row("Start before I finish", "Faster, but uses more of your plan") {
+                    Toggle("Start before I finish", isOn: Binding { early } set: { early = $0; ClaudeCode.startsEarly = $0 })
                 }
             }
             row("Mouse speed") {

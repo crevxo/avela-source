@@ -4,12 +4,20 @@ import Testing
 
 /// Answers like Claude Code does, one line of JSON at a time.
 private final class FakeClaude: Wire, @unchecked Sendable {
-    var answers: [String], sent: [JSON] = [], closed = false, error = false
+    var answers: [String], sent: [JSON] = [], closed = false, error = false, interrupts = false
     private var line: (@Sendable (Data) -> Void)?
     init(_ answers: [String]) { self.answers = answers }
     func open(line: @escaping @Sendable (Data) -> Void, ended: @escaping @Sendable () -> Void) throws { self.line = line }
     func send(_ message: JSON) {
         sent.append(message)
+        if message["type"] as? String == "control_request" {
+            guard interrupts else { return }
+            for event in [
+                ["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": "Left over"]]],
+                ["type": "control_response"], ["type": "result", "subtype": "error_during_execution", "is_error": true],
+            ] as [JSON] { line?(try! JSONSerialization.data(withJSONObject: event)) }
+            return
+        }
         guard !answers.isEmpty else { return }
         let text = answers.removeFirst()
         for event in [
@@ -51,6 +59,21 @@ struct ClaudeCodeTests {
         #expect(try await mind.ask("Two", shot: nil, act: { _ in ("", nil) }, said: { _ in }) == "Hi")
         #expect(wires.value.count == 2 && wires.value[0].closed)
         #expect((wires.value[1].parts(0).last?["text"] as? String)?.contains("“One”") == true)
+    }
+    /// What the real one does with an interrupt: the rest of the old answer, then a result that is an error.
+    @Test func cuttingOffKeepsTheConversation() async throws {
+        let count = Box(0), fake = FakeClaude([])
+        fake.interrupts = true
+        let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in count.value += 1; return fake })
+        let task = Task { try await mind.ask("One", shot: nil, act: { _ in ("", nil) }, said: { _ in }) }
+        while fake.sent.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        fake.answers = ["Two it is"]
+        let said = Box<[String]>([])
+        task.cancel()
+        // At once, before the first one has noticed.
+        #expect(try await mind.ask("Two", shot: nil, act: { _ in ("", nil) }, said: { said.value.append($0) }) == "Two it is")
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(count.value == 1 && !fake.closed && fake.sent.count == 3 && !said.value.contains("Left over"))
     }
     @Test func onceClosedItStaysClosed() async throws {
         let count = Box(0)
