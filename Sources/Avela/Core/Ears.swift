@@ -449,10 +449,14 @@ private final class Microphone: @unchecked Sendable {
         opened = opened.filter { $0.timeIntervalSinceNow > -10 } + [.now]
         if opened.count > 4 { Self.plain.withLock { $0 = true } }
         if Echo.needed, !Self.plain.withLock({ $0 }) {
-            do {
-                try open(clean: true)
-                return watch()
-            } catch { Self.log.notice("Can't leave out the Mac's sound: \(error.localizedDescription, privacy: .public)") }
+            // It also works without the silence, but then macOS writes errors all the time.
+            for silence in [true, false] {
+                do {
+                    try open(clean: true, silence: silence)
+                    Self.log.notice("Leaves out the Mac's sound, playing silence: \(silence)")
+                    return watch()
+                } catch { Self.log.notice("Can't leave out the Mac's sound, playing silence: \(silence): \(error.localizedDescription, privacy: .public)") }
+            }
         }
         try open(clean: false)
     }
@@ -467,7 +471,7 @@ private final class Microphone: @unchecked Sendable {
             do { try open(clean: false) } catch { reopen(engine) }
         }
     }
-    private func open(clean: Bool) throws {
+    private func open(clean: Bool, silence: Bool = false) throws {
         shut()
         lock.withLock { (alive, cleaned) = (false, clean) }
         let engine = AVAudioEngine()
@@ -478,6 +482,10 @@ private final class Microphone: @unchecked Sendable {
             node.isVoiceProcessingAGCEnabled = false
             // The music stays as loud as it was.
             node.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+            // Its other half cleans what an app plays, and fails all the time when that is
+            // nothing at all. The mixer plays silence, in the format of the speakers.
+            let speakers = engine.outputNode.outputFormat(forBus: 0)
+            if silence, speakers.sampleRate > 0, speakers.channelCount > 0 { engine.mainMixerNode.outputVolume = 0 }
         }
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Trouble(Ears.Words.noMicrophone) }
