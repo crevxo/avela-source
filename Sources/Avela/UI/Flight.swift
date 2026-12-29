@@ -244,9 +244,8 @@ struct FlightView: View {
             let seconds = start.at.map { clock.date.timeIntervalSince($0) } ?? 0
             let pose = FlightPose(seconds: seconds, up: up, slot: slot, hole: hole, bar: bar, target: size, drop: drop)
             ZStack {
-                thing(pose).position(pose.at)
                 if drop {
-                    // Its top edge keeps its distance from the drop.
+                    // Its top edge stays under the drop.
                     Pill(agent: agent, flies: true)
                         .fixedSize()
                         .scaleEffect(0.4 + 0.6 * pose.ink, anchor: .top)
@@ -254,6 +253,7 @@ struct FlightView: View {
                         .frame(width: 440, height: 80, alignment: .top)
                         .position(x: pose.at.x, y: pose.at.y + pose.size.height / 2 + Bar.gap + 40)
                 }
+                thing(pose).position(pose.at)
             }
         }
         .environment(\.colorScheme, .dark)

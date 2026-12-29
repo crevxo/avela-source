@@ -87,7 +87,8 @@ final class ChatsTests {
         #expect(new.absoluteString.hasPrefix("claude://code/new?q=") && !new.absoluteString.contains("+"))
         #expect(URLComponents(url: new, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "Why is 1+1 & 2 = \"two\"?\nThanks")
         // The answer in a chat that didn't exist when the request began.
-        let since = Date.now
+        // The files only know milliseconds.
+        let since = Date.now.addingTimeInterval(-0.01)
         try write(UUID().uuidString, [title("Fresh"), line("user", "Why?", at: .now), line("assistant", "Because.", at: .now, end: true)])
         #expect(try await chats.reply("new", since: since, patience: 5, every: 0.03, stop: { false }).contains("Because."))
         #expect(try Steps.parse(["steps": [["action": "open_chat", "id": "new", "text": "Hello"], ["action": "reply", "id": "new"]]]).map(\.action) == [.openChat, .reply])
@@ -110,6 +111,38 @@ final class ChatsTests {
         #expect(try await chats.reply("c1", since: since, patience: 5, every: 0.03, seen: { seen = $0 }, stop: { false }).contains("with a picture") && seen.map(\.lastPathComponent) == ["chart.png"])
         #expect(Picture.size(picture, within: CGSize(width: 360, height: 320)) == CGSize(width: 360, height: 180) && Picture.thumbnail(picture)?.width == 800)
         #expect(Picture.size(folder.appending(path: "none.png"), within: CGSize(width: 9, height: 9)) == nil)
+    }
+    /// The way a chat is written while Claude works: first a queue without words, then a line with them.
+    @Test func aMessageToABusyChatCountsAsSent() async throws {
+        let since = Date.now, clock = ISO8601DateFormatter()
+        clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        func queue(_ what: String, _ after: Double, _ text: String? = nil) -> String {
+            #"{"type":"queue-operation","operation":"\#(what)","timestamp":"\#(clock.string(from: since.addingTimeInterval(after)))"\#(text.map { #","content":"\#($0)""# } ?? "")}"#
+        }
+        func waits(_ lines: [String]) -> Bool { Chats.waits(Data(lines.joined(separator: "\n").utf8), since: since) }
+        let old = [title("Essay"), line("user", "Before", at: since.addingTimeInterval(-60)), queue("enqueue", -30)]
+        #expect(!waits(old) && !waits(old + [queue("enqueue", 1, "<task-notification>")]))
+        #expect(waits(old + [queue("enqueue", 1)]) && !waits(old + [queue("enqueue", 1), queue("remove", 2)]))
+        #expect(waits(old + [queue("enqueue", 1), queue("remove", 2), queue("enqueue", 3)]))
+        let early = old + [queue("enqueue", 1), line("assistant", "Answer to the one before", at: since.addingTimeInterval(2), end: true)]
+        let file = try write("a", early), chats = Chats(folder)
+        _ = try chats.find(nil)
+        let writer = Task {
+            try await Task.sleep(for: .milliseconds(200))
+            let late = #"{"type":"attachment","timestamp":"\#(clock.string(from: since.addingTimeInterval(1)))","attachment":{"type":"queued_command","prompt":"Shorter please"}}"#
+            try Data((early + [queue("remove", 3, "Shorter please"), late, line("assistant", "Short now", at: since.addingTimeInterval(4), end: true)]).joined(separator: "\n").utf8).write(to: file)
+        }
+        #expect(try await chats.reply("c1", since: since, patience: 5, every: 0.03, stop: { false }).contains("Short now"))
+        try await writer.value
+        #expect(try chats.show("c1", nil).contains("person: Shorter please"))
+    }
+    @Test func shortWordsAreSearchedOnTheirOwn() throws {
+        try write("a", [title("Paper towels"), line("user", "Shopping")], age: 5)
+        try write("b", [title("Homework"), line("user", "The AP packet is due")], age: 9)
+        let chats = Chats(folder), found = try chats.find("my chat about AP")
+        #expect(found.contains("Homework") && !found.contains("Paper towels"))
+        #expect(try chats.find("the chat").contains("in every chat"))
+        #expect(Chats.hide("the risk-assessment-framework and task-management-dashboard2") == "the risk-assessment-framework and task-management-dashboard2")
     }
     @Test func keysAreHiddenAndNothingIsReadWhenItIsOff() throws {
         #expect(Chats.hide("key sk-ant-api03-abcdefghijklmnop and ghp_abcdefghijklmnopqrstuvwx, password: hunter2 ok") == "key [hidden key] and [hidden key], password: [hidden] ok")

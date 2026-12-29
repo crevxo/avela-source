@@ -229,6 +229,7 @@ private struct NoteView: View {
     let wide: Bool
     @State private var written = false
     @State private var sizing = false
+    @State private var lingers = false
 
     var body: some View {
         // “clear#rrggbb” is what lies below, for the color of the ink.
@@ -238,7 +239,8 @@ private struct NoteView: View {
         let back = Color(hex: paper) ?? .black
         let ink = Color(hex: Ink.on(paper, wanted: color)) ?? .white
         // Only one line can grow with the pen. More need their room at once.
-        let tip = max(2, points * 0.12)
+        // The pen has one size, however large the words are.
+        let tip = min(17, points * 0.88)
         let grows = answer && !wide && !text.contains("\n") && Bar.width(text, points) < 400
         let most = wide ? 400 : max(400, points * 14)
         let long = wide || text.split(separator: "\n").contains { Bar.width(String($0), points) > most - points * 1.5 }
@@ -247,6 +249,12 @@ private struct NoteView: View {
             back: bare ? nil : .init(color: back, radius: points * 1.1, side: points * 0.75, grows: grows)
         ) { done in
             written = done
+            guard done, answer else { return }
+            lingers = true
+            Task {
+                try? await Task.sleep(for: .seconds(1.45))
+                lingers = false
+            }
         }
         .font(.system(size: points))
         .lineSpacing(points * 0.16)
@@ -255,6 +263,14 @@ private struct NoteView: View {
         // Without a width of its own, a long one would be measured as a single line.
         .frame(width: long ? most : nil, alignment: .leading)
         .fixedSize()
+        // The pen steps out when the words are done, waits, and goes.
+        .overlay(alignment: .trailing) {
+            Circle().fill(back)
+                .frame(width: tip, height: tip)
+                .scaleEffect(lingers ? 1 : 0.2)
+                .opacity(lingers && !bare ? 1 : 0)
+                .offset(x: lingers ? tip + 9 : 0)
+        }
         // A larger size is picked up and pulled, not written again.
         .overlay {
             Rectangle().strokeBorder(style: .init(lineWidth: 1, dash: [4, 3])).foregroundStyle(.white)
@@ -262,6 +278,7 @@ private struct NoteView: View {
                 .padding(-10)
                 .opacity(sizing ? 1 : 0)
         }
+        .animation(.easeOut(duration: 0.2), value: lingers)
         .animation(.easeOut(duration: 0.1), value: points)
         .animation(.easeOut(duration: 0.1), value: sizing)
         .onChange(of: size) {

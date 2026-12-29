@@ -75,6 +75,10 @@ struct UpdaterTests {
         for path in ["/Volumes/Avela/Avela.app", "/private/var/folders/x/AppTranslocation/1/d/Avela.app", "/Users/a/Downloads/Avela.app"] { #expect(Move.isNeeded(path, home: "/Users/a"), "\(path)") }
         for path in ["/Applications/Avela.app", "/Users/a/Applications/Avela.app", "/Users/a/avela/.build/debug", "/Users/a/Developer/avela/dist/dmg/Avela.app"] { #expect(!Move.isNeeded(path, home: "/Users/a"), "\(path)") }
     }
+    @Test func anOldDownloadLeavesANewerOneAlone() {
+        #expect(Move.keeps("0.6", over: "0.5") && Move.keeps("0.5", over: "0.5.0"))
+        #expect(!Move.keeps("0.4.1", over: "0.5") && !Move.keeps(nil, over: "0.5"))
+    }
     @Test func theOldOneStaysWhenTheNewOneIsGone() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let old = try app("here/Avela.app", "1.0"), done = Process()

@@ -261,7 +261,7 @@ final class Session {
             return
         }
         // A request that runs without Live leaves its sound behind.
-        if isLive, quick(words) != nil || Settings.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
+        if isLive, quick(words) != nil || Settings.wanted(words) || Guide.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
         if Self.isOff(words) || Self.isEnd(words) { return stop() }
         if agent.signingIn {
@@ -521,13 +521,6 @@ final class Session {
                 notes.append("You turn off as soon as you are done. End with an empty message.")
                 continue
             }
-            if step.action == .openChat {
-                let url = try chats.link(step.id, step.text)
-                guard try await hands.show(url, stop: { Current.turn != mine }) else { throw Trouble("The Claude app isn't on this Mac, or doesn't open chats.") }
-                notes.append("The Claude app is in front. Look whether the right chat is open.")
-                changed = true
-                continue
-            }
             if step.action.reads {
                 notes.append(try await look(in: step, mine))
                 try check(mine)
@@ -557,6 +550,13 @@ final class Session {
                 notes.append("The person used the Mac in the meantime, so this and what came after it were not done. Look at the new picture and go on.")
                 changed = true
                 break
+            }
+            if step.action == .openChat {
+                let url = try chats.link(step.id, step.text)
+                guard try await hands.show(url, stop: { Current.turn != mine }) else { throw Trouble("The Claude app isn't on this Mac, or doesn't open chats.") }
+                notes.append("The Claude app is in front. Look whether the right chat is open.")
+                changed = true
+                continue
             }
             // A click was chosen on a picture from before that change.
             if let number = step.control {
@@ -774,7 +774,7 @@ final class Session {
             }
             let frame = screen.visibleFrame
             let spot = point.map { CGPoint(x: $0.x, y: NSScreen.screens[0].frame.maxY - $0.y) }
-            review.show(question, at: spot, below: CGPoint(x: frame.midX, y: frame.maxY - 82 - agent.pillHeight))
+            review.show(question, at: spot, below: CGPoint(x: frame.midX, y: frame.maxY - Bar.below - agent.pillHeight))
         }
         limit?.cancel()
         if mine == turn { agent.phase = .acting }
@@ -853,7 +853,7 @@ final class Session {
         // Where the drop is, which is where the person looks.
         let screen = currentScreen() ?? screen, area = screen.visibleFrame
         board.show(
-            .init(kind: .note(text: text, background: nil, color: nil, size: nil), at: CGPoint(x: area.midX, y: area.maxY - 82 - agent.pillHeight), centered: true, wide: wide),
+            .init(kind: .note(text: text, background: nil, color: nil, size: nil), at: CGPoint(x: area.midX, y: area.maxY - Bar.below - agent.pillHeight), centered: true, wide: wide),
             id: "answer", on: screen
         )
     }

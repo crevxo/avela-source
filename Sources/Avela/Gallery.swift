@@ -169,7 +169,7 @@ final class Gallery {
             await photo(path + "-5f-picture", 0.9)
             board.close("picture-1")
         }
-        board.show(.init(kind: .note(text: "The school profile is open. Two assignments are due this week: the statistics packet on Thursday and the English essay on Friday. Do you want me to open the packet first?", background: nil, color: nil, size: nil), at: CGPoint(x: visible.midX, y: visible.maxY - 82 - agent.pillHeight), centered: true, wide: true), id: "answer", on: screen)
+        board.show(.init(kind: .note(text: "The school profile is open. Two assignments are due this week: the statistics packet on Thursday and the English essay on Friday. Do you want me to open the packet first?", background: nil, color: nil, size: nil), at: CGPoint(x: visible.midX, y: visible.maxY - Bar.below - agent.pillHeight), centered: true, wide: true), id: "answer", on: screen)
         await photo(path + "-5e-long", 3.4)
         board.close("answer")
         board.show(.init(kind: .note(text: "Swiss railway ideas\n✓ Bold bars\nBroad black hands", background: "clear#ffffff", color: nil, size: nil), at: at(560, 60)), id: "bare", on: screen)

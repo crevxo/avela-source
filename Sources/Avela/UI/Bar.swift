@@ -14,7 +14,7 @@ struct Bar: View {
             if drop {
                 Pill(agent: agent)
                     .glassEffectID("words", in: glass)
-                    // A gap that is still there when the drop swells.
+                    // The drop lies over its top edge.
                     .padding(.top, Presence.size + Self.gap)
             } else {
                 rest
@@ -73,8 +73,10 @@ struct Bar: View {
     }
     /// From the top of the window. The X reaches a little above the bar.
     static let top: CGFloat = 5 + roof, roof: CGFloat = 8
-    /// Between the drop and the pill.
-    static let gap: CGFloat = 7
+    /// Between the drop and the pill. The drop covers a little of it.
+    static let gap: CGFloat = -4
+    /// From the top of the screen to what is written below the pill, without the pill.
+    static let below: CGFloat = top - roof + Presence.size + gap + 24
     private var drop: Bool { agent.working }
 
     private var rest: some View {
