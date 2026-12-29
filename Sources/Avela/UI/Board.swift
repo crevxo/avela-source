@@ -193,8 +193,9 @@ private struct CardView: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
+                        .lightsUp()
                         .frame(width: 20, height: 20)
-                        .glassEffect(.regular.tint(.black.opacity(0.5)).interactive(), in: .circle)
+                        .glassEffect(.regular.tint(.black.opacity(0.5)), in: .circle)
                         .environment(\.colorScheme, .dark)
                 }
                 .buttonStyle(.lit(over: card.near))

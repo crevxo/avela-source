@@ -42,9 +42,9 @@ struct Bar: View {
     /// On the corner, while the mouse is at the bar.
     private var closer: some View {
         Button(action: agent.close) {
-            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white).lightsUp()
                 .frame(width: 22, height: 22)
-                .glassEffect(.regular.tint(.black.opacity(0.5)).interactive(), in: .circle)
+                .glassEffect(.regular.tint(.black.opacity(0.5)), in: .circle)
                 .contentShape(.circle)
         }
         .buttonStyle(.lit)
@@ -129,6 +129,7 @@ struct Bar: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 13, weight: .medium))
+                .lightsUp(from: 0.75)
                 .frame(width: 24, height: 24)
                 .background(filled ? Mark.hue : .clear, in: .circle)
                 .contentShape(.circle)
@@ -185,6 +186,7 @@ struct Pill: View {
             Button(action: agent.stop) {
                 Circle().fill(.white)
                     .overlay(RoundedRectangle(cornerRadius: 1.5).fill(.black).frame(width: 6, height: 6))
+                    .lightsUp(from: 0.86)
                     .frame(width: 16, height: 16)
                     .contentShape(.circle.inset(by: -6))
             }

@@ -1,9 +1,8 @@
 import SwiftUI
 
-/// Buttons that light up softly under the mouse. Pressed, they light up a little more and
-/// grow by a hair.
-struct Lit<Outline: Shape>: ButtonStyle {
-    var shape: Outline
+/// Buttons whose symbol gets brighter under the mouse. What it lies on stays as it is.
+/// Pressed, they grow by a hair.
+struct Lit: ButtonStyle {
     /// When somebody else already knows whether the mouse is there.
     var over: Bool?
 
@@ -14,23 +13,29 @@ struct Lit<Outline: Shape>: ButtonStyle {
         @State private var near = false
         @Environment(\.accessibilityReduceMotion) private var still
         var body: some View {
-            let over = style.over ?? near, light = configuration.isPressed ? 0.30 : over ? 0.16 : 0
+            let over = style.over ?? near, pressed = configuration.isPressed
             configuration.label
-                .overlay { style.shape.fill(.white.opacity(light)).blendMode(.plusLighter).allowsHitTesting(false) }
-                // White ones can't get any lighter, but they can glow.
-                .shadow(color: .white.opacity(light * 1.6), radius: 5)
-                .scaleEffect(configuration.isPressed && !still ? 1.08 : 1)
+                .environment(\.isLit, over || pressed)
+                .scaleEffect(pressed && !still ? 1.08 : 1)
                 .background { if style.over == nil { Nearby(over: $near) } }
                 .animation(.easeOut(duration: 0.18), value: over)
                 // There at once, so that a quick click shows it too.
-                .animation(configuration.isPressed ? .easeOut(duration: 0.06) : .spring(duration: 0.35, bounce: 0.3), value: configuration.isPressed)
+                .animation(pressed ? .easeOut(duration: 0.06) : .spring(duration: 0.35, bounce: 0.3), value: pressed)
         }
     }
 }
-extension ButtonStyle where Self == Lit<Circle> {
-    static var lit: Lit<Circle> { Lit(shape: Circle()) }
-    static func lit(over: Bool) -> Lit<Circle> { Lit(shape: Circle(), over: over) }
+extension ButtonStyle where Self == Lit {
+    static var lit: Lit { Lit() }
+    static func lit(over: Bool) -> Lit { Lit(over: over) }
 }
-extension ButtonStyle where Self == Lit<Capsule> {
-    static var litCapsule: Lit<Capsule> { Lit(shape: Capsule()) }
+extension EnvironmentValues { @Entry var isLit = false }
+
+/// The part of a button that lights up.
+private struct Glyph: ViewModifier {
+    @Environment(\.isLit) private var isLit
+    let dim: Double
+    func body(content: Content) -> some View { content.opacity(isLit ? 1 : dim) }
+}
+extension View {
+    func lightsUp(from dim: Double = 0.62) -> some View { modifier(Glyph(dim: dim)) }
 }

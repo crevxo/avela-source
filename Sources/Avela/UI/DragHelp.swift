@@ -244,7 +244,7 @@ struct DragHelpView: View {
         .glassEffect(.regular.tint(.black.opacity(0.35)), in: .rect(cornerRadius: 22))
         .overlay(alignment: .topTrailing) {
             Button(action: close) {
-                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.7))
+                Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).lightsUp()
                     .frame(width: 26, height: 26).contentShape(.circle)
             }
             .buttonStyle(.lit).accessibilityLabel("Close")

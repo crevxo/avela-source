@@ -100,14 +100,14 @@ struct ReviewView: View {
                     .frame(width: 15, height: 15)
                     .padding(.leading, 5)
                     .accessibilityHidden(true)
-                    Text(words).font(.system(size: 14, weight: .medium)).fixedSize()
+                    Text(words).font(.system(size: 14, weight: .medium)).fixedSize().lightsUp(from: 0.88)
                 }
                 .contentShape(.rect)
             }
-            .buttonStyle(.litCapsule)
+            .buttonStyle(.lit)
             Button { answer(false) } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.7))
+                    .lightsUp()
                     .frame(width: 20, height: 20).contentShape(.circle)
             }
             .buttonStyle(.lit)

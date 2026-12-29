@@ -24,7 +24,7 @@ struct MemoryList: View {
             ForEach(memory.facts) { fact in
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
                     Text(fact.text).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                    Button { memory.remove(fact.id) } label: { Image(systemName: "trash").frame(width: 24, height: 20).contentShape(.rect) }
+                    Button { memory.remove(fact.id) } label: { Image(systemName: "trash").lightsUp().frame(width: 24, height: 20).contentShape(.rect) }
                         .buttonStyle(.lit).help("Delete").accessibilityLabel("Delete “\(fact.text)”")
                 }
             }
