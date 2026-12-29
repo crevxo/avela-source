@@ -2,7 +2,7 @@
 # Builds Avela.app and puts it in Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="0.5.1"
+VERSION="0.5.2"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Avela.app"

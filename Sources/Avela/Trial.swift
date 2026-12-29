@@ -216,6 +216,11 @@ final class Trial: NSObject {
         await run("a change replaces", [(0, a), (0.3, b), (0.05, "no a song")], began: [a, "no a song", b], ended: ["no a song", b])
         await run("stopping clears", [(0, a), (0.2, b), (0.1, "stop")], began: [a], ended: [])
         await run("a failure clears", [(0, "fail please now"), (0.2, b)], began: ["fail please now"], ended: [])
+        var type = Step(action: .type)
+        type.text = "old"
+        session.pretend(did: [type], in: "Notes")
+        await run("undo at once only stops", [(0, a), (0.2, "undo that")], began: [a], ended: [])
+        await run("lines up after an undo", [(0, a), (0.2, b), (0.1, "undo that")], began: [a, b], ended: [b])
         await run("a question waits", [(0, "which one is it"), (0.2, b), (1.2, "the red one")], began: ["which one is it", "the red one", b], ended: ["which one is it", "the red one", b])
     }
     private func ask(_ text: String) async {

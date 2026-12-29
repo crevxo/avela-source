@@ -9,6 +9,8 @@ struct Trail {
         var done: [Done] = []
         /// The drawings as they were before it, once it has changed one.
         var cards: [String: Drawing]?
+        /// The same for the memory.
+        var facts: [Memory.Fact]?
         var at = Date.now
     }
     private(set) var requests: [Request] = []
@@ -23,6 +25,7 @@ struct Trail {
         change(id) { $0.done = $0.done.suffix(Self.steps - 1) + [Done(step: step, app: app, target: target)] }
     }
     mutating func draws(over cards: [String: Drawing], for id: Int) { change(id) { if $0.cards == nil { $0.cards = cards } } }
+    mutating func remembers(over facts: [Memory.Fact], for id: Int) { change(id) { if $0.facts == nil { $0.facts = facts } } }
     mutating func forget() { requests = [] }
     /// The last one, as long as “that” can still mean it. Saying it again goes further back.
     mutating func take(_ now: Date = .now) -> Request? {

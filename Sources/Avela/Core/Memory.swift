@@ -34,6 +34,29 @@ final class Memory {
         return facts.remove(at: i)
     }
     func clear() { facts = []; save() }
+    func restore(_ old: [Fact]) { facts = old; save() }
+
+    private nonisolated static let plain: Set<String> = [
+        "when", "user", "says", "said", "they", "their", "them", "mean", "means", "refers", "person", "this", "that", "with", "about", "always", "never",
+        "prefers", "prefer", "wants", "want", "likes", "like", "should", "name", "named", "called", "remember", "from",
+    ]
+    private nonisolated static func words(_ text: String) -> [String] {
+        var found: [String] = []
+        let text = text.lowercased()
+        // Also splits languages that write without spaces.
+        text.enumerateSubstrings(in: text.startIndex..., options: .byWords) { word, _, _, _ in if let word { found.append(word) } }
+        return found
+    }
+    /// Whether the person said this, and not a page that the AI has just read. At least
+    /// half of the words that matter have to be theirs.
+    nonisolated static func isTheirs(_ fact: String, said: [String]) -> Bool {
+        let all = words(fact), long = all.filter { $0.count > 3 && !plain.contains($0) }, said = Set(said.flatMap(words))
+        let matter = long.isEmpty ? all.filter { !plain.contains($0) } : long
+        guard !matter.isEmpty else { return false }
+        // “Meetings” and “meeting” are the same.
+        let theirs = matter.count { word in said.contains(word) || word.count > 4 && said.contains { $0.count > 4 && $0.prefix(5) == word.prefix(5) } }
+        return theirs * 2 >= matter.count
+    }
 
     /// For the AI, with every request.
     var ledger: String {

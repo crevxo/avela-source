@@ -64,6 +64,10 @@ final class Session {
     private var trail = Trail(), errand = 0
     /// Taking something back isn't written down, or saying it twice would do it again.
     private var undoing = false
+    /// The AI does this one, and not a quick command.
+    private var thinks = false
+    /// The person's last requests. Only what they said themselves is remembered.
+    private var saidLately: [String] = []
     var showMemory: () -> Void = {}
     /// When this request began. A reply in a chat only counts after that.
     private var askedAt = Date.now
@@ -81,9 +85,9 @@ final class Session {
     /// A phrase that already ran from its partial words.
     private var spent: String?
     private var guess: Task<Void, Never>?
-    /// How many words of the sentence that is being said are taken care of. More than
-    /// none means that the person still talks.
-    private var taken = 0
+    /// The words of the sentence that is being said that are taken care of. While there
+    /// are some, the person still talks.
+    private var settled: [String] = []
     private var changed = ContinuousClock.now
     /// Directions said in a row, how many of this phrase are done, and who does them.
     private var queue: [Step] = [], moved = 0
@@ -186,7 +190,8 @@ final class Session {
         // It can also start to listen while it works on something that was typed.
         if task == nil { agent.phase = .connecting }
         takeover.start()
-        isLive = usesLive
+        // Live would replace what another AI is doing.
+        isLive = usesLive && task == nil
         if Self.wantsLive, !Budget.left { say("Live reached this month’s limit") }
         let live = live
         // The main queue keeps the pieces in order. Tasks wouldn't promise that.
@@ -226,20 +231,26 @@ final class Session {
     /// The first part of a sentence is settled once the person goes on to the next.
     private func claim(_ words: String) {
         guard !isLive, let first = early ?? spent, let count = Hearing.done(first, in: words) else { return }
-        taken += count
+        settled += Hearing.first(count, of: words)
         (early, spent) = (nil, nil)
+    }
+    private func rest(_ all: String) -> String {
+        if let rest = Hearing.rest(of: all, after: settled) { return rest }
+        // Something else is being said by now.
+        settled = []
+        return all
     }
     private func hear(_ all: String) {
         guard voice else { return }
         (stirred, changed) = (.now, .now)
-        claim(Hearing.drop(taken, of: all))
-        let words = Hearing.drop(taken, of: all)
+        claim(rest(all))
+        let words = rest(all)
         guard !words.isEmpty else { return }
         // “Stop” doesn't wait for the end of the sentence.
         if task != nil, Self.isStop(words) { return halt() }
         guess?.cancel()
         // The next part waits for the first one.
-        if taken > 0, task != nil { return }
+        if !settled.isEmpty, task != nil { return }
         if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: false) }
         if isLive, task == nil, !Budget.left { leaveLive() }
         if isLive, Self.bare(words) != spent {
@@ -277,9 +288,9 @@ final class Session {
         guard voice else { return }
         agent.heard = ""
         guess?.cancel()
-        claim(Hearing.drop(taken, of: all))
-        let words = Hearing.drop(taken, of: all), goesOn = taken > 0
-        defer { taken = 0 }
+        claim(rest(all))
+        let words = rest(all), goesOn = !settled.isEmpty
+        defer { settled = [] }
         if words.isEmpty { return }
         if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: true) }
         moved = 0
@@ -380,6 +391,7 @@ final class Session {
         }
     }
     private func confirm(_ words: String) {
+        saidLately = saidLately.suffix(5) + [words]
         asked = words
         early = nil
         // Never the person's own words. The AI finds a short name for it.
@@ -412,7 +424,7 @@ final class Session {
         // It may have clicked already when the sentence turned out to be longer.
         let begun = early != nil && acted
         if !begun { errand += 1 }
-        undoing = !undo.isEmpty
+        (undoing, thinks) = (!undo.isEmpty, true)
         task?.cancel()
         lately = nil
         wondered = nil
@@ -467,7 +479,7 @@ final class Session {
                     leaveLive()
                     let now = try await settled()
                     let rest = "\n\n(Part of this may be done already. Look first, and only do what is missing.)"
-                    reply = try await mind.ask(words + rest + board.ledger + Control.list(now.controls, on: now.area), shot: now, act: act, said: said)
+                    reply = try await mind.ask(words + rest + board.ledger + (undo.isEmpty ? "" : Trail.ask(undo)) + Memory.shared.ledger + Control.list(now.controls, on: now.area), shot: now, act: act, said: said)
                 }
                 try await certain(mine)
                 write(reply, mine, done: true)
@@ -530,7 +542,7 @@ final class Session {
     private func run(_ said: Step, _ words: String, undo: Bool = false) {
         halt(keeps: true)
         errand += 1
-        undoing = undo
+        (undoing, thinks) = (undo, false)
         var step = said
         lately = (said, .now)
         touched = false
@@ -560,7 +572,14 @@ final class Session {
                     end()
                     goOn()
                 }
-            } catch is Trouble where mine == turn {
+            } catch let trouble as Trouble where mine == turn {
+                if undo {
+                    // Trying again would take back something older.
+                    end()
+                    Sounds.shared.play(.trouble)
+                    show(trouble.localizedDescription)
+                    return goOn()
+                }
                 // No app of that name, for example. The AI can work it out.
                 task = nil
                 ask(words, plain: true)
@@ -571,7 +590,12 @@ final class Session {
     }
     /// Takes back what the last request did. What the person did is theirs.
     private func takeBack(_ words: String) {
+        let idles = task != nil && !undoing && trail.requests.last?.id != errand
         halt(keeps: true)
+        if idles {
+            say("Stopped. Nothing had been done yet.")
+            return goOn()
+        }
         guard let last = trail.take() else {
             // Nothing of ours, so it's meant for the app.
             var step = Step(action: .press)
@@ -583,7 +607,14 @@ final class Session {
             for (id, drawing) in old where id != "answer" && board.cards[id]?.drawing != drawing { board.show(drawing, id: id, on: currentScreen() ?? screen) }
         }
         if let step = Trail.back(last.done, windowMoved: Windows.justMoved) { return run(step, words, undo: true) }
-        if last.done.isEmpty { return Sounds.shared.play(.done) }
+        if let facts = last.facts {
+            Memory.shared.restore(facts)
+            say("Your memory is as it was before")
+        }
+        if last.done.isEmpty {
+            Sounds.shared.play(.done)
+            return goOn()
+        }
         ask(words, plain: true, undo: last.done)
     }
     private func note(_ step: Step) {
@@ -636,12 +667,15 @@ final class Session {
                 continue
             }
             if step.action == .remember {
+                guard Memory.isTheirs(step.text ?? "", said: saidLately + [early ?? ""]) else { throw Trouble("Only what the person just said themselves can be remembered. Use their own words, or leave it.") }
+                if !undoing { trail.remembers(over: Memory.shared.facts, for: errand) }
                 let fact = try Memory.shared.add(step.text ?? "")
                 notes.append("Kept as m\(fact.id). The person sees it.")
                 say("I’ll remember: \(fact.text)")
                 continue
             }
             if step.action == .forget {
+                if !undoing { trail.remembers(over: Memory.shared.facts, for: errand) }
                 if let old = Memory.shared.remove(Int(step.id?.dropFirst() ?? "") ?? 0) {
                     notes.append("Forgotten. The person sees it.")
                     say("I forgot: \(old.text)")
@@ -652,6 +686,7 @@ final class Session {
                 if let i = next.firstIndex(where: { "s\($0.id)" == step.id }) {
                     // It counts like the request itself, also as a go-ahead.
                     asked = next.remove(at: i).words
+                    saidLately = saidLately.suffix(5) + [asked]
                     notes.append("\(step.id ?? "") belongs to this task now.")
                 } else { notes.append("There is no \(step.id ?? "") to include any more.") }
                 continue
@@ -721,12 +756,12 @@ final class Session {
             try check(mine)
             if effect != .none || unsure {
                 // They may have just said “make it Friday”.
-                if hasNews {
+                if thinks, hasNews {
                     notes.append("That step and what came after it were not done yet, because the person has just said something. Read it first.")
                     break
                 }
                 // Never in the middle of a sentence. It could end with “but don’t send it”.
-                while early != nil || taken > 0 {
+                while early != nil || !settled.isEmpty {
                     try check(mine)
                     try await Task.sleep(for: .milliseconds(15))
                 }
@@ -1057,13 +1092,16 @@ final class Session {
     /// It works on something that was typed, and can still start to listen.
     var canJoin: Bool { task != nil && !voice }
     /// It can't hear any more. What it works on goes on.
-    private func deafen() { task == nil ? stop() : quiet() }
+    private func deafen() {
+        // One that began early would wait for the end of the sentence forever.
+        if task == nil || early != nil { stop() } else { quiet() }
+    }
     private func quiet() {
         if voice { Sounds.shared.play(.end) }
         voice = false
         resting?.cancel()
         guess?.cancel()
-        taken = 0
+        settled = []
         ears.stop()
         live.close()
         isLive = false

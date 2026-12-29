@@ -70,6 +70,16 @@ enum Hearing {
         for link in [["and", "then"], ["and", "after", "that"], ["after", "that"], ["then"]] where rest.starts(with: link) { return a.count + link.count }
         return rest.count > 1 && ["and", "also"].contains(rest[0]) && verbs.contains(rest[1]) ? a.count + 1 : nil
     }
+    /// The first words, the way they are compared.
+    static func first(_ count: Int, of text: String) -> [String] { tokens(text).prefix(count).map { words($0).joined(separator: " ") } }
+    /// What comes after these words. Nil when the text is another one. A few of them may
+    /// have been corrected meanwhile.
+    static func rest(of text: String, after done: [String]) -> String? {
+        if done.isEmpty { return text }
+        let now = first(done.count, of: text), same = zip(now, done).count { $0 == $1 }
+        guard !now.isEmpty, Double(same) >= Double(now.count) * 0.7 else { return nil }
+        return drop(done.count, of: text)
+    }
     static func drop(_ count: Int, of text: String) -> String { count == 0 ? text : tokens(text).dropFirst(count).joined(separator: " ") }
 
     /// `quiet` is the time since the last voice, `still` since the words last changed.
