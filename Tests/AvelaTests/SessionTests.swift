@@ -106,6 +106,9 @@ import Testing
     @Test func pathsAreReadAndNonsenseIsRefused() {
         #expect(SVGPath.parse("M50 6A44 44 0 1 1 49.9 6Z")?.boundingRect.width.rounded() == 88)
         #expect(SVGPath.parse("m0 0 10 0l0-10z") != nil)
+        // Sizes that no drawing has must not end the app.
+        #expect(SVGPath.parse("M0 0A1e-200 1 0 0 1 10 10") != nil && SVGPath.parse("M0 0A1e5 1e-5 0 0 1 10 10") != nil)
+        #expect(SVGPath.parse("M0 0L1e300 1") == nil)
         for bad in ["", "10 10", "L5 5", "M0 0 url(x)", "M0 0L1"] { #expect(SVGPath.parse(bad) == nil) }
     }
     @Test func textOnANoteStaysReadable() {

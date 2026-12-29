@@ -14,6 +14,8 @@ actor Eyes {
 
     private var content: (value: SCShareableContent, at: ContinuousClock.Instant)?
     private var looks: [CGDirectDisplayID: Look] = [:]
+    /// Windows that stayed unread, and since when.
+    private var stuck: (parts: [CGRect], at: ContinuousClock.Instant)?
 
     func look(at display: CGDirectDisplayID) async throws -> Shot {
         guard Self.allowed else {
@@ -23,14 +25,23 @@ actor Eyes {
         guard !area.isEmpty else { throw Trouble("That screen isn't connected any more.") }
         // Read before and after the picture, because a page can move in between.
         async let early = Scan.read(area)
-        let raw = try await take(display, area)
-        let scan = await early
+        var raw = try await take(display, area)
+        var scan = await early
+        if !scan.unread.isEmpty {
+            // Some of them can't be read at all. Waiting for those once is enough.
+            if stuck.map({ $0.parts == scan.unread && $0.at.duration(to: .now) < .seconds(30) }) != true {
+                scan = await Scan.patient(area)
+                stuck = scan.unread.isEmpty ? nil : (scan.unread, .now)
+            }
+            raw = try await take(display, area)
+        }
         let late = scan.secrets.isEmpty ? Scan.Result() : await Scan.read(area, time: 0.12)
-        guard !scan.hidden, !late.hidden else {
+        guard scan.hidden.isEmpty, late.hidden.isEmpty else {
             throw Trouble("A password field is in use, so Avela isn't looking at the screen. Leave the field and try again.")
         }
         // Drawing the black boxes must not fail quietly.
-        guard let image = Self.cover(raw, scan.secrets + late.secrets, area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
+        // What couldn't be read may have a password in it, so it is covered too.
+        guard let image = Self.cover(raw, (scan.secrets + late.secrets).map(\.frame) + scan.unread, area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
             throw Trouble("The picture of the screen didn't work. Try again.")
         }
         // Compare with the picture that set the look, so slow changes still add up.

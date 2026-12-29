@@ -69,6 +69,36 @@ private final class FakeLine: LiveLine, @unchecked Sendable {
         line.done("r1")
         #expect(try await task.value == "Done")
     }
+    @Test func aLineThatGoesDeadIsNoticedAtAnyPoint() async {
+        let live = make()
+        live.patience = .milliseconds(200)
+        let task = Task { try await live.ask("Click it", spoken: false, more: "", shot: nil, act: { _ in
+            // A step may take longer than that.
+            try? await Task.sleep(for: .milliseconds(500))
+            return ("Done", nil)
+        }, said: { _ in }) }
+        await until { line.kinds.contains("session.update") }
+        await ready()
+        line.created("r1")
+        line.done("r1", [["type": "function_call", "call_id": "c1", "arguments": "{}"]])
+        await until { line.kinds.filter { $0 == "response.create" }.count == 2 }
+        await #expect(throws: Trouble.self) { try await task.value }
+        #expect(line.closed)
+    }
+    @Test func theLimitHoldsInTheMiddleOfATask() async {
+        let live = make()
+        var money = 0.001, steps = 0
+        live.spent = { money -= $0 }
+        live.mayGoOn = { money > 0 }
+        let task = Task { try await live.ask("Click it", spoken: false, more: "", shot: nil, act: { _ in steps += 1; return ("", nil) }, said: { _ in }) }
+        await until { line.kinds.contains("session.update") }
+        await ready()
+        line.created("r1")
+        line.done("r1", [["type": "function_call", "call_id": "c1", "arguments": "{}"]], usage: ["output_tokens": 1000])
+        await #expect(throws: Live.OverLimit.self) { try await task.value }
+        await #expect(throws: Live.OverLimit.self) { try await live.ask("More", spoken: false, more: "", shot: nil, act: { _ in ("", nil) }, said: { _ in }) }
+        #expect(steps == 0)
+    }
     @Test func aStepIsDoneAndTheNewPictureGoesBack() async throws {
         let live = make()
         let task = Task { try await live.ask("Click it", spoken: false, more: "", shot: shot(1), act: { arguments in

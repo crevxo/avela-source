@@ -14,7 +14,7 @@ Built with SwiftUI and Metal. Early version, so keep an eye on what it does.
 
 ## Privacy
 
-Avela sends pictures of your screen to OpenAI while it works on a request. Password fields it finds are blacked out first, but it can miss some, so close anything private. It doesn't type passwords. You fill those in yourself.
+Avela sends pictures of your screen to OpenAI while it works on a request. Password fields are blacked out first, and so are windows it can’t check in time. Some apps don’t say where their password fields are, so close anything private. It doesn't type passwords. You fill those in yourself.
 
 ## Build
 

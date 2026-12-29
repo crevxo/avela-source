@@ -471,6 +471,8 @@ final class Ears {
 
     /// Gets the sound as well, as 24 kHz mono with 16 bits, on the audio thread.
     var raw: (@Sendable (Data) -> Void)?
+    /// It stopped hearing and couldn't start again.
+    var lost: () -> Void = {}
     private var microphone: Microphone?
     private var recognizer: Recognizer?
     private var ticking: Task<Void, Never>?
@@ -540,11 +542,7 @@ final class Ears {
                 if let self, mine == self.session { self.hear($0, partial) }
             },
             failed: { [weak self] in
-                guard let self, mine == self.session, self.restarts < 3 else { return }
-                self.restarts += 1
-                self.recognizer?.stop()
-                self.recognizer = nil
-                Task { try? await self.recognize(microphone, mine, partial) }
+                self?.restart(microphone, mine, partial)
             })
         guard mine == session else {
             made.stop()
@@ -557,6 +555,22 @@ final class Ears {
         microphone.connect {
             made.feed($0)
             copy.pass($0)
+        }
+    }
+
+    /// Starts recognizing again after it ended by itself, a few times at most.
+    private func restart(_ microphone: Microphone, _ mine: Int, _ partial: @escaping @MainActor (String) -> Void) {
+        guard mine == session else { return }
+        recognizer?.stop()
+        recognizer = nil
+        guard restarts < 3 else { return lost() }
+        restarts += 1
+        Task {
+            do { try await recognize(microphone, mine, partial) } catch {
+                guard mine == session else { return }
+                try? await Task.sleep(for: .milliseconds(300))
+                restart(microphone, mine, partial)
+            }
         }
     }
 
@@ -592,6 +606,8 @@ final class Ears {
         guard words != text else { return }
         text = words
         changed = .now
+        // It works, so old failures don't count.
+        restarts = 0
         if !cutting, let clean = Hearing.clean(words) { partial(clean) }
     }
 

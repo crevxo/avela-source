@@ -49,6 +49,8 @@ final class Live {
         }
     }
     static let quiet = Duration.seconds(20)
+    /// This month's money is used up.
+    struct OverLimit: Error {}
     static let maxRounds = 40
 
     private final class Run {
@@ -60,6 +62,9 @@ final class Live {
         var work: Task<Void, Never>?
         /// A call the model waits for. It has to be answered, whatever happens.
         var open: Set<String> = []
+        /// It is our turn while a step runs, and that can take as long as it likes.
+        var acting = false
+        var heard = ContinuousClock.now
         init(_ number: Int, _ act: @escaping Act, _ said: @escaping @Sendable (String) -> Void) {
             (self.number, self.act, self.said) = (number, act, said)
         }
@@ -68,6 +73,9 @@ final class Live {
     var model = Model.full
     /// Told what each answer cost, in dollars.
     var spent: (Double) -> Void = { _ in }
+    /// Asked before anything that costs more.
+    var mayGoOn: () -> Bool = { true }
+    var patience = Duration.seconds(25)
     private let instructions: String, tool: JSON
     private let key: () -> String?
     private let makeLine: () -> LiveLine
@@ -208,6 +216,7 @@ final class Live {
     /// `text` is only for the record.
     func ask(_ text: String, spoken: Bool, more: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
         if let run { settle(run, .failure(CancellationError())) }
+        guard mayGoOn() else { throw OverLimit() }
         try wake()
         count += 1
         let next = Run(count, act, said)
@@ -252,13 +261,19 @@ final class Live {
     private func respond(_ run: Run) {
         run.response = nil
         run.reply = ""
+        run.heard = .now
         send(["type": "response.create", "response": ["metadata": ["run": String(run.number)]] as JSON])
     }
     private func watch(_ run: Run) {
         Task { [weak self, weak run] in
-            try? await Task.sleep(for: .seconds(20))
-            guard let self, let run, run.finish != nil, run.response == nil, run.rounds == 0 else { return }
-            lost(Trouble("Live is taking too long to answer. Try again."))
+            // A line can go dead without saying so, at any point.
+            while let now = run, now.finish != nil, let patience = self?.patience {
+                if !now.acting, now.heard.duration(to: .now) > patience {
+                    self?.lost(Trouble("Live is taking too long to answer. Try again."))
+                    return
+                }
+                try? await Task.sleep(for: min(.seconds(1), patience / 4))
+            }
         }
     }
     private func settle(_ run: Run, _ result: Result<String, Error>) {
@@ -282,6 +297,7 @@ final class Live {
 
     private func receive(_ data: Data) {
         guard let event = try? JSONSerialization.jsonObject(with: data) as? JSON else { return }
+        run?.heard = .now
         switch event["type"] as? String {
         case "session.updated":
             guard !ready else { return }
@@ -330,6 +346,8 @@ final class Live {
         run.rounds += 1
         guard run.rounds <= Self.maxRounds else { return settle(run, .failure(Trouble(Mind.Words.rounds))) }
         run.open = Set(calls.compactMap { $0["call_id"] as? String })
+        guard mayGoOn() else { return settle(run, .failure(OverLimit())) }
+        run.acting = true
         run.work = Task { await act(run, calls) }
     }
     private func act(_ run: Run, _ calls: [JSON]) async {
@@ -355,6 +373,7 @@ final class Live {
             answer(id, note)
         }
         guard run.finish != nil else { return }
+        run.acting = false
         if let shot { item([["type": "input_image", "image_url": "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()]], image: true) }
         respond(run)
     }

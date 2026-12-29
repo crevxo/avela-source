@@ -88,7 +88,7 @@ enum SVGPath {
         _ path: inout Path, from a: CGPoint, to b: CGPoint, rx: Double, ry: Double,
         turn: Double, large: Bool, sweep: Bool
     ) {
-        guard rx > 0, ry > 0, a != b else { return path.addLine(to: b) }
+        guard rx > 1e-6, ry > 1e-6, a != b else { return path.addLine(to: b) }
         var rx = rx, ry = ry
         let (s, c) = (sin(turn), cos(turn))
         let dx = (a.x - b.x) / 2, dy = (a.y - b.y) / 2
@@ -104,6 +104,7 @@ enum SVGPath {
         var span = atan2((-y - cy) / ry, (-x - cx) / rx) - from
         if sweep, span < 0 { span += 2 * .pi }
         if !sweep, span > 0 { span -= 2 * .pi }
+        guard span.isFinite, center.x.isFinite, center.y.isFinite else { return path.addLine(to: b) }
         let parts = max(1, Int(ceil(abs(span) / (.pi / 2))))
         let step = span / Double(parts)
         let t = 4 / 3 * tan(step / 4)
@@ -159,7 +160,7 @@ enum SVGPath {
                 i += 1
             }
             skip()
-            guard let value = Double(s), value.isFinite else { return nil }
+            guard let value = Double(s), abs(value) <= 1e6 else { return nil }
             return value
         }
     }

@@ -27,6 +27,7 @@ final class Session {
     private var restyled = false
     private var typing = false
     private var signedIn = false
+    private var clicked: CGPoint?
     /// The person's last words, until they have been used as a go-ahead.
     private var asked = ""
     let review = Review()
@@ -66,6 +67,7 @@ final class Session {
             Task { @MainActor in self?.interrupted(act) }
         }
         live.spent = { Budget.add($0) }
+        live.mayGoOn = { Budget.left }
         takeover.onEscapeTwice = { [weak self] in
             Task { @MainActor in self?.stop() }
         }
@@ -103,6 +105,10 @@ final class Session {
             DispatchQueue.main.async { MainActor.assumeIsolated { live.hear(piece) } }
         }
         ears.raw = isLive ? pass : nil
+        ears.lost = { [weak self] in
+            self?.stop()
+            self?.say("I can’t hear you any more. Try again.")
+        }
         warm()
         Task {
             guard await Ears.ask() else {
@@ -136,6 +142,7 @@ final class Session {
         if task != nil, Self.isStop(words) { return halt() }
         guess?.cancel()
         if task == nil, agent.question == nil, let moves = Quick.moves(words) { return move(moves, over: false) }
+        if isLive, task == nil, !Budget.left { leaveLive() }
         if isLive, Self.bare(words) != spent {
             // The line opens with the first words, so it's there by the end of the clause.
             do { try live.wake() } catch {
@@ -179,7 +186,7 @@ final class Session {
             return
         }
         // A request that runs without Live leaves its sound behind.
-        if isLive, Quick.step(words) != nil || Self.isStop(words) || agent.question != nil { live.forget() }
+        if isLive, Quick.step(words) != nil || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
         if Self.isEnd(words) { return stop() }
         if agent.signingIn {
@@ -191,7 +198,10 @@ final class Session {
             switch Self.answer(words) {
             case true? where !question.keyOnly: return question.answer(true)
             case false?: return question.answer(false)
-            default: return
+            // Said yes to paying or deleting, which takes the key.
+            case true?: return
+            // Anything else changes the request, so what was asked about is off.
+            case nil: question.answer(false)
             }
         }
         ask(words)
@@ -279,9 +289,20 @@ final class Session {
                 let said: @Sendable (String) -> Void = { [weak self] words in
                     Task { @MainActor in self?.write(words, mine) }
                 }
-                let reply = voice && isLive
-                    ? try await live.ask(text, spoken: true, more: board.ledger + list, shot: shot, act: act, said: said)
-                    : try await mind.ask((voice ? "(said aloud) \(text)" : text) + board.ledger + list, shot: shot, act: act, said: said)
+                let words = voice ? "(said aloud) \(text)" : text
+                var reply: String
+                do {
+                    reply = voice && isLive
+                        ? try await live.ask(text, spoken: true, more: board.ledger + list, shot: shot, act: act, said: said)
+                        : try await mind.ask(words + board.ledger + list, shot: shot, act: act, said: said)
+                } catch is Live.OverLimit {
+                    // The rest goes on with the plan, from where it is now.
+                    try check(mine)
+                    leaveLive()
+                    let now = try await settled()
+                    let rest = "\n\n(Part of this may be done already. Look first, and only do what is missing.)"
+                    reply = try await mind.ask(words + rest + board.ledger + Control.list(now.controls, on: now.area), shot: now, act: act, said: said)
+                }
                 try await certain(mine)
                 write(reply, mine, done: true)
                 end()
@@ -295,6 +316,12 @@ final class Session {
                 show(error.localizedDescription)
             }
         }
+    }
+    /// This month's money is used up. The ChatGPT plan takes over.
+    private func leaveLive() {
+        isLive = false
+        live.close()
+        show("Live reached this month’s limit, so your ChatGPT plan takes over.")
     }
     /// Waits until the person has finished the sentence this was guessed from.
     private func certain(_ mine: Int) async throws {
@@ -429,6 +456,7 @@ final class Session {
                 notes.append("Rehearsal at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)). Nothing was clicked. Stop here.")
                 break
             }
+            clicked = step.point(in: area) ?? clicked
             stepAside(true)
             typing = step.action == .type || step.action == .press
             defer {
@@ -436,7 +464,7 @@ final class Session {
                 typing = false
             }
             if let note = try await Task.detached(operation: {
-                try await hands.perform(step, on: area, stop: { [weak self] in
+                try await hands.perform(step, on: area, sure: effect != .none, stop: { [weak self] in
                     self == nil || Task.isCancelled || Current.turn != mine
                 })
             }).value { notes.append(note) }
@@ -466,28 +494,37 @@ final class Session {
         return shot
     }
     /// Lets the person sign in, with Touch ID or by hand, and waits until the
-    /// password field is gone or they say so.
+    /// password field it was for is gone or they say so. The bar stays in reach.
     private func signIn(_ area: CGRect, _ mine: Int) async -> Bool {
         agent.signingIn = true
         agent.phase = .paused
         Sounds.shared.play(.ask)
-        stepAside(true)
         defer {
             agent.signingIn = false
-            stepAside(false)
             if mine == turn { agent.phase = .acting }
         }
         signedIn = false
-        var seen = false, gone = 0
+        var field: Scan.Secret?, seen = false, gone = 0
         let start = ContinuousClock.now
         while mine == turn, !signedIn, start.duration(to: .now) < .seconds(180) {
-            let scan = await Scan.read(area)
-            if scan.hidden || !scan.secrets.isEmpty { (seen, gone) = (true, 0) } else { gone += 1 }
+            let scan = await Scan.read(area, covered: true)
+            if field == nil { field = Self.meant(scan.secrets, clicked) }
+            let there = field.map { field in
+                scan.secrets.contains { $0.beside(field) } || scan.hidden.contains(field.pid) || scan.busy.contains(field.pid)
+            } ?? !scan.hidden.isEmpty
+            if there { (seen, gone) = (true, 0) } else { gone += 1 }
             // A page can take a moment to show the field, and to leave it.
             if gone >= (seen ? 2 : 8) { return seen }
             try? await Task.sleep(for: .milliseconds(400))
         }
         return signedIn
+    }
+    /// The field a sign-in is about: the one in use, the one just clicked, or the
+    /// one closest to the front.
+    nonisolated static func meant(_ fields: [Scan.Secret], _ clicked: CGPoint?) -> Scan.Secret? {
+        fields.filter(\.focused).min { $0.rank < $1.rank }
+            ?? clicked.flatMap { spot in fields.first { $0.frame.contains(spot) } }
+            ?? fields.min { $0.rank < $1.rank }
     }
     /// Where a control from the list is now. It has to have the same name still.
     private func locate(_ number: Int, _ area: CGRect) async -> Control? {
@@ -496,8 +533,8 @@ final class Session {
     }
     /// What a step is about to hit, to compare before and after a question.
     private func scene(_ step: Step, _ area: CGRect) async -> (target: String, look: Int?) {
-        let hands = hands, point = step.point(in: area)
-        let target = await Task.detached { point.flatMap { hands.target(at: $0) }.map { $0.name.isEmpty ? "" : "\($0.role) \($0.name)" } ?? "" }.value
+        let hands = hands, point = step.point(in: area), keys = [.press, .type].contains(step.action)
+        let target = await Task.detached { (keys ? Hands.focused() : point.flatMap { hands.target(at: $0) }).map { $0.name.isEmpty ? "" : "\($0.role) \($0.name)" } ?? "" }.value
         return (target, try? await eyes.glance(at: screen.display))
     }
     private func check(_ mine: Int) throws {
@@ -507,7 +544,12 @@ final class Session {
     private func allowed(_ step: Step, _ effect: Step.Effect, _ area: CGRect) async -> Bool {
         let mine = turn
         let hands = hands, point = step.point(in: area)
-        let target = await Task.detached { point.flatMap { hands.target(at: $0)?.name } ?? "" }.value
+        let keys = [.press, .type].contains(step.action)
+        let target = await Task.detached {
+            // The field a key goes to says nothing about what the key does.
+            if keys { return Hands.focused().map { Hands.effect(named: $0.name) == effect ? $0.name : "" } ?? "" }
+            return point.flatMap { hands.target(at: $0)?.name } ?? ""
+        }.value
         guard mine == turn else { return false }
         // They have just said so, and nothing else.
         if effect == .send, Self.isGo(asked), target.isEmpty || Hands.effect(named: target) == .send {
@@ -653,9 +695,9 @@ final class Session {
     /// on side by side, unless they type at the same time. Escape always stops.
     private func interrupted(_ act: Takeover.Act) {
         if act == .key { review.typed = .now }
-        guard agent.phase == .acting || agent.phase == .thinking || agent.question != nil else { return }
+        guard agent.phase == .acting || agent.phase == .thinking || agent.question != nil || agent.signingIn else { return }
         if act == .escape { return halt() }
-        guard agent.question == nil, Date.now.timeIntervalSince(answered) > 0.5, !Self.overOwnWindow else { return }
+        guard !agent.signingIn, agent.question == nil, Date.now.timeIntervalSince(answered) > 0.5, !Self.overOwnWindow else { return }
         if act == .key, typing {
             halt()
             if !voice { say("Stopped, you were typing") }

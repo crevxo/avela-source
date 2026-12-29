@@ -96,13 +96,16 @@ final class Trial: NSObject {
         }
         panel.close()
     }
-    /// Looks at the main screen, prints how long it takes, and clicks the control
+    /// Looks at the screen the mouse is on, prints how long it takes, and clicks the control
     /// named after --click. --photo keeps the part of the picture around it.
     private func scan() async {
         let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.screens[0], area = screen.area, args = CommandLine.arguments
         func after(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.count > $0 + 1 ? args[$0 + 1] : nil } }
         let start = Date(), found = await Scan.read(area), time = Date().timeIntervalSince(start)
-        print("controls:", found.controls.count, "password fields:", found.secrets.count, String(format: "%.0f ms", time * 1000))
+        print("controls:", found.controls.count, "password fields:", found.secrets.count, "unread parts:", found.unread.count, String(format: "%.0f ms", time * 1000))
+        if let pid = after("--land").flatMap(pid_t.init) {
+            Hands.landings(in: pid).forEach { print("key in", $0) }
+        }
         let begin = Date()
         if let shot = try? await Eyes().look(at: screen.display) {
             print(String(format: "picture with everything: %.0f ms", Date().timeIntervalSince(begin) * 1000))

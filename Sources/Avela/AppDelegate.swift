@@ -181,8 +181,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func showLive() {
         liveSetup?.close()
-        liveSetup = glassWindow(LiveSetup { [weak self] in
-            Session.wantsLive = true
+        liveSetup = glassWindow(LiveSetup { [weak self] new in
+            if new { Session.wantsLive = true }
             self?.liveSetup?.close()
             self?.bar.stepBack()
         })

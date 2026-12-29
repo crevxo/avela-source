@@ -22,7 +22,7 @@ final class Gallery {
             // The two windows the person sets things up in.
             back.contentView = NSHostingView(rootView: Self.backgrounds[0].1)
             back.orderFrontRegardless()
-            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup {}))] {
+            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in }))] {
                 let window = FloatingPanel(size: CGSize(width: 460, height: 400))
                 window.contentView = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark))
                 window.appearance = NSAppearance(named: .darkAqua)

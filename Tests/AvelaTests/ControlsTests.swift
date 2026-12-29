@@ -15,6 +15,38 @@ struct ControlsTests {
         #expect(send.find(in: [control("Send", 100, 300), control("Send", 101, 100)])?.frame.minX == 101)
         #expect(send.find(in: [control("Send", 100, 300), control("Send", 100, 500)]) == nil)
     }
+    @Test func oneOfSeveralIsOnlyFoundWhileAllAreThere() {
+        let list = Scan.number([control("Archive", 0, 100), control("Archive", 0, 200), control("Send", 0, 300)])
+        #expect(list.map(\.twins) == [2, 2, 1])
+        // The first is gone. The other must not stand in for it, not even if it moved up.
+        #expect(list[0].find(in: [control("Archive", 0, 200)]) == nil && list[0].find(in: [control("Archive", 0, 100)]) == nil)
+        #expect(list[0].find(in: [control("Archive", 0, 100), control("Archive", 0, 200)])?.frame.minY == 100)
+        #expect(list[2].find(in: [control("Send", 0, 500)])?.frame.minY == 500)
+        // Not everything was read, so there may have been more of them.
+        let part = Scan.number([control("Send", 0, 300)], whole: false)[0]
+        #expect(part.find(in: [control("Send", 0, 500)]) == nil && part.find(in: [control("Send", 0, 300)]) != nil)
+    }
+    @Test func onlyWhatShowsOfAnUnreadWindowIsCovered() {
+        let area = CGRect(x: 0, y: 0, width: 1000, height: 1000)
+        let back = CGRect(x: 100, y: 100, width: 400, height: 400), front = CGRect(x: 300, y: 0, width: 500, height: 600)
+        let windows = [Scan.Window(pid: 1, layer: 0, frame: front), Scan.Window(pid: 2, layer: 0, frame: back)]
+        #expect(Scan.visible(back, of: 2, windows, area) == [CGRect(x: 100, y: 100, width: 200, height: 400)])
+        #expect(Scan.visible(front, of: 1, windows, area) == [front])
+        // See-through windows hide nothing.
+        #expect(Scan.visible(back, of: 2, [Scan.Window(pid: 1, layer: 0, frame: front, solid: false), windows[1]], area) == [back])
+        let hole = Scan.cut(CGRect(x: 0, y: 0, width: 10, height: 10), by: CGRect(x: 4, y: 4, width: 2, height: 2))
+        #expect(hole.count == 4 && hole.reduce(0) { $0 + $1.width * $1.height } == 96)
+        #expect(Scan.cut(back, by: area).isEmpty)
+    }
+    @Test func aSignInWaitsForItsOwnField() {
+        func field(_ pid: pid_t, _ rank: Int, focused: Bool = false, x: Double = 0) -> Scan.Secret {
+            Scan.Secret(pid: pid, frame: CGRect(x: x, y: 0, width: 50, height: 20), focused: focused, window: nil, rank: rank)
+        }
+        #expect(Session.meant([field(1, 0), field(2, 1, focused: true)], nil)?.pid == 2)
+        #expect(Session.meant([field(1, 0), field(2, 1, x: 500)], CGPoint(x: 510, y: 5))?.pid == 2)
+        #expect(Session.meant([field(2, 1), field(1, 0)], nil)?.pid == 1 && Session.meant([], nil) == nil)
+        #expect(field(1, 0).beside(field(1, 0, x: 300)) && !field(1, 0).beside(field(2, 0)))
+    }
     @Test func theListIsInReadingOrderWithoutDoubles() {
         let list = Scan.number([control("B", 200, 10), control("C", 0, 90), control("A", 0, 10), control("A", 5, 12)])
         #expect(list.map(\.name) == ["A", "B", "C"] && list.map(\.id) == [1, 2, 3])

@@ -25,8 +25,11 @@ final class Hotkey {
         guard let got else { return nil }
         (key, name) = got
         var kind = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetEventDispatcherTarget(), { _, _, me in
-            guard let me else { return noErr }
+        InstallEventHandler(GetEventDispatcherTarget(), { _, event, me in
+            // Avela has another shortcut while it asks something.
+            var id = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+            guard id.id == 1, let me else { return OSStatus(eventNotHandledErr) }
             Unmanaged<Hotkey>.fromOpaque(me).takeUnretainedValue().action()
             return noErr
         }, 1, &kind, Unmanaged.passUnretained(self).toOpaque(), &handler)

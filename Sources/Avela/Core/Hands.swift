@@ -25,8 +25,9 @@ final class Hands: @unchecked Sendable {
 
     // MARK: Doing
 
-    /// Returns a sentence for the AI when there is something to tell it.
-    func perform(_ step: Step, on area: CGRect, stop: @escaping @Sendable () -> Bool) async throws -> String? {
+    /// Returns a sentence for the AI when there is something to tell it. `sure`
+    /// means that the person said yes to this step.
+    func perform(_ step: Step, on area: CGRect, sure: Bool = false, stop: @escaping @Sendable () -> Bool) async throws -> String? {
         if step.action.draws { return nil }
         try check(stop)
         if step.action == .open { return try await open(step.text ?? "", stop) }
@@ -60,7 +61,7 @@ final class Hands: @unchecked Sendable {
         case .press:
             try await press(step.text ?? "", stop)
         case .type:
-            try await type(step.text ?? "", stop)
+            try await type(step.text ?? "", sure, stop)
         case .open, .wait, .password, .note, .sketch, .arrow, .clear:
             break
         }
@@ -295,7 +296,7 @@ final class Hands: @unchecked Sendable {
         return pieces
     }
 
-    private func type(_ text: String, _ stop: () -> Bool) async throws {
+    private func type(_ text: String, _ sure: Bool, _ stop: () -> Bool) async throws {
         try refuseSecrets()
         var front = Self.front?.processIdentifier
         for piece in Self.pieces(text) {
@@ -314,6 +315,9 @@ final class Hands: @unchecked Sendable {
                 }
                 try await pause(0.008, stop)
             case .key(let code):
+                if code == CGKeyCode(kVK_Return), !sure, Self.landing(on: "return") != .none {
+                    throw Trouble("The typing stopped before a Return that would send or confirm something. Press return as a step of its own, so the person is asked first.")
+                }
                 key(code, down: true)
                 key(code, down: false)
                 // These can move on to a password field or another app.
@@ -535,12 +539,81 @@ final class Hands: @unchecked Sendable {
             }
         case .press:
             found = Self.effect(pressing: step.text ?? "", in: app)
+            if found == .none, let keys = try? Steps.shortcut(step.text ?? "") { found = Self.landing(on: keys) }
         case .type:
             found = Self.effect(typing: step.text ?? "", in: app)
         default:
             break
         }
         return Self.stronger(step.effect, found)
+    }
+
+    /// The control with the keyboard, which is what a key is about to reach.
+    static func focused() -> (role: String, name: String)? {
+        focus().map { (string($0, kAXRoleAttribute) ?? "", name($0)) }
+    }
+    private static func focus() -> AXUIElement? {
+        guard allowed, let pid = front?.processIdentifier, pid != getpid() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return element(app, kAXFocusedUIElementAttribute)
+    }
+    /// What Return or Space does where the keyboard is now: it presses the button
+    /// that has it, or the one that a form or a dialog is sent with.
+    private static func landing(on keys: String) -> Step.Effect {
+        guard ["return", "space"].contains(keys), let focus = focus() else { return .none }
+        return landing(on: keys, at: focus)
+    }
+    /// For trials: what the keys would do in the first control of each kind.
+    static func landings(in pid: pid_t) -> [String] {
+        var next = [AXUIElementCreateApplication(pid)], at = 0, found: [String] = []
+        while at < next.count, at < 3000 {
+            let role = string(next[at], kAXRoleAttribute) ?? ""
+            if ["AXTextField", "AXTextArea", "AXButton"].contains(role), name(next[at]).isEmpty == false {
+                found.append("\(role) “\(name(next[at]))”: return \(landing(on: "return", at: next[at])), space \(landing(on: "space", at: next[at]))")
+            }
+            next += value(next[at], kAXChildrenAttribute) as? [AXUIElement] ?? []
+            at += 1
+        }
+        return found
+    }
+    private static func landing(on keys: String, at focus: AXUIElement) -> Step.Effect {
+        AXUIElementSetMessagingTimeout(focus, 0.25)
+        let role = string(focus, kAXRoleAttribute) ?? ""
+        if pressable.contains(role) { return effect(named: control(focus)?.name ?? "") }
+        // In a larger field Return only starts a new line.
+        guard keys == "return", role != "AXTextArea", string(focus, kAXSubroleAttribute) != kAXSearchFieldSubrole else { return .none }
+        if let window = element(focus, kAXWindowAttribute), let button = element(window, kAXDefaultButtonAttribute) {
+            let effect = effect(named: name(button))
+            if effect != .none { return effect }
+        }
+        guard ["AXTextField", "AXComboBox"].contains(role) else { return .none }
+        // The closest group around the field that has buttons is its form.
+        var around: AXUIElement? = focus, form: Step.Effect?
+        for _ in 0..<40 {
+            around = around.flatMap { element($0, kAXParentAttribute) }
+            guard let place = around, let role = string(place, kAXRoleAttribute), role != kAXWindowRole else { return .none }
+            if form == nil {
+                let names = buttons(in: place)
+                if !names.isEmpty { form = names.map(effect(named:)).reduce(.none, stronger) }
+            }
+            // Only on a page. The address bar has buttons beside it too.
+            if role == "AXWebArea" { return form ?? .none }
+        }
+        return .none
+    }
+    private static func buttons(in place: AXUIElement) -> [String] {
+        var next = [place], at = 0, names: [String] = []
+        while at < next.count, at < 150 {
+            if string(next[at], kAXRoleAttribute) == kAXButtonRole {
+                let name = control(next[at])?.name ?? ""
+                if !name.isEmpty { names.append(name) }
+            } else {
+                next += (value(next[at], kAXChildrenAttribute) as? [AXUIElement] ?? []).prefix(60)
+            }
+            at += 1
+        }
+        return names
     }
 
     private static let strength: [Step.Effect] = [.none, .agree, .move, .send, .run, .delete, .pay]
@@ -597,7 +670,9 @@ final class Hands: @unchecked Sendable {
         let held = keys.split(separator: "+")
         switch app {
         case "com.apple.finder" where held.contains("cmd") && ["delete", "forwarddelete"].contains(held.last): return .delete
-        case "com.apple.mail" where ["cmd+return", "shift+cmd+d"].contains(keys): return .send
+        case "com.apple.mail" where keys == "shift+cmd+d": return .send
+        // Gmail, Slack, GitHub and many more send with it.
+        case _ where ["cmd+return", "ctrl+return"].contains(keys) && !terminal(app): return .send
         default: return .none
         }
     }
