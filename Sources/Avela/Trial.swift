@@ -49,6 +49,11 @@ final class Trial: NSObject {
         }
     }
     private func ask(_ text: String) async {
+        // --maker claude: another AI, for this run only. Its key has to be there.
+        if let i = CommandLine.arguments.firstIndex(of: "--maker"), CommandLine.arguments.count > i + 1, let maker = Maker(rawValue: CommandLine.arguments[i + 1]) {
+            guard maker.isSetUp else { return print("\(maker.name) isn't set up.") }
+            session.use(maker, keep: false)
+        }
         // --model: another one than the person chose, for this run only.
         if let i = CommandLine.arguments.firstIndex(of: "--model"), CommandLine.arguments.count > i + 1 { session.mind.model = CommandLine.arguments[i + 1] }
         session.mind.fast = true

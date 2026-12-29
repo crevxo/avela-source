@@ -4,8 +4,24 @@ import AppKit
 @MainActor
 final class Session {
     private let agent: Agent, board: Board
-    let mind = Mind(instructions: Steps.instructions, tool: Steps.schema)
-    let live = Live(instructions: Steps.instructions, tool: Steps.schema, key: LiveKey.read)
+    private(set) var mind = Session.thinker(.chosen)
+    private static func thinker(_ maker: Maker) -> any Thinker {
+        if maker != .chatGPT, maker.isSetUp { return Keyed(maker, instructions: Steps.instructions, tool: Steps.schema) }
+        let mind = Mind(instructions: Steps.instructions, tool: Steps.schema)
+        mind.model = Maker.chatGPT.savedModel
+        return mind
+    }
+    /// Another AI from now on.
+    func use(_ maker: Maker, keep: Bool = true) {
+        stop()
+        let fast = mind.fast
+        mind.close()
+        if keep { Maker.chosen = maker }
+        mind = Self.thinker(maker)
+        mind.fast = fast
+        warm()
+    }
+    let live = Live(instructions: Steps.instructions, tool: Steps.schema, key: LiveKey.live.read)
     private let eyes = Eyes(), hands = Hands(), ears = Ears(), takeover = Takeover()
     private var task: Task<Void, Never>?
     private var turn = 0
@@ -123,7 +139,7 @@ final class Session {
         get { UserDefaults.standard.bool(forKey: "live") }
         set { UserDefaults.standard.set(newValue, forKey: "live") }
     }
-    private var usesLive: Bool { Self.wantsLive && Budget.left && LiveKey.exists }
+    private var usesLive: Bool { Self.wantsLive && Budget.left && LiveKey.live.exists }
     /// Settled when listening starts, so that it can't change in the middle.
     private var isLive = false
     static var ready: Bool { Eyes.allowed && Hands.allowed }
@@ -217,7 +233,8 @@ final class Session {
                 guard step.action == .scroll || step.action == .open else { return }
                 spent = Self.bare(words)
                 run(step, words)
-            } else if words.split(separator: " ").count > 2 {
+            } else if !mind.charges, words.split(separator: " ").count > 2 {
+                // A guess that turns out wrong would cost money there.
                 ask(words, early: true)
             }
         }
@@ -376,11 +393,11 @@ final class Session {
             }
         }
     }
-    /// This month's money is used up. The ChatGPT plan takes over.
+    /// This month's money is used up. The other AI takes over.
     private func leaveLive() {
         isLive = false
         live.close()
-        show("Live reached this month’s limit, so your ChatGPT plan takes over.")
+        show("Live reached this month’s limit, so \(Maker.chosen.name) takes over.")
     }
     /// Waits until the person has finished the sentence this was guessed from.
     private func certain(_ mine: Int) async throws {

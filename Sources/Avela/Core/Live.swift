@@ -413,18 +413,21 @@ enum Budget {
 }
 
 /// Keeps the key in the login keychain, readable by Avela only.
-enum LiveKey {
-    private static let place: [CFString: Any] = [
-        kSecClass: kSecClassGenericPassword, kSecAttrService: "com.avela.app", kSecAttrAccount: "openai",
-    ]
-    static func read() -> String? {
+struct LiveKey {
+    /// The one for Live.
+    static let live = LiveKey(account: "openai")
+    let account: String
+    private var place: [CFString: Any] { [
+        kSecClass: kSecClassGenericPassword, kSecAttrService: "com.avela.app", kSecAttrAccount: account,
+    ] }
+    func read() -> String? {
         var result: CFTypeRef?
         var query = place
         query[kSecReturnData] = true
         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess, let data = result as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
-    static func save(_ key: String) -> Bool {
+    func save(_ key: String) -> Bool {
         SecItemDelete(place as CFDictionary)
         guard !key.isEmpty else { return true }
         var item = place
@@ -432,7 +435,7 @@ enum LiveKey {
         item[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
-    static var exists: Bool {
+    var exists: Bool {
         var query = place
         query[kSecReturnAttributes] = true
         return SecItemCopyMatching(query as CFDictionary, nil) == errSecSuccess

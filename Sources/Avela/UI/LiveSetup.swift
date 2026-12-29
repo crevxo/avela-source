@@ -4,7 +4,7 @@ import SwiftUI
 struct LiveSetup: View {
     /// Says whether there is a new key.
     let done: (Bool) -> Void
-    private let saved = LiveKey.exists
+    private let saved = LiveKey.live.exists
     @State private var key = ""
     @State private var problem = ""
     @State private var limit = Budget.limit
@@ -12,7 +12,7 @@ struct LiveSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Live").font(.system(size: 24, weight: .bold))
-            Text("Reacts while you’re still talking. OpenAI charges your API key for it, apart from your ChatGPT plan. While you use it, your voice and pictures of your screen go to OpenAI.")
+            Text("Reacts while you’re still talking. OpenAI charges your API key for it, apart from the AI you chose. While you use it, your voice and pictures of your screen go to OpenAI.")
                 .foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
             SecureField(saved ? "Key saved. Paste another to replace it" : "OpenAI API key", text: $key).textFieldStyle(.roundedBorder).controlSize(.large)
             HStack {
@@ -33,7 +33,7 @@ struct LiveSetup: View {
                         return done(false)
                     }
                     guard clean.hasPrefix("sk-") else { return problem = "That doesn’t look like an OpenAI key. It starts with sk-." }
-                    guard LiveKey.save(clean) else { return problem = "The key couldn’t be saved in your keychain." }
+                    guard LiveKey.live.save(clean) else { return problem = "The key couldn’t be saved in your keychain." }
                     Budget.limit = limit
                     key = ""
                     done(true)

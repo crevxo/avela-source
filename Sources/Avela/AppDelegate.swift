@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem?
     private var setup: NSWindow?
     private var liveSetup: NSWindow?
+    private var makerSetup: NSWindow?
     private var settings: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -31,7 +32,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.showSettings = { [weak self] in self?.showSettings() }
         session.needsSetup = { [weak self] in self?.showSetup() }
         let saved = UserDefaults.standard
-        session.mind.model = saved.string(forKey: "model") ?? session.mind.model
         session.mind.fast = saved.object(forKey: "fast") as? Bool ?? true
         session.live.model = saved.string(forKey: "liveModel").flatMap(Live.Model.init) ?? .full
         makeEditMenu()
@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Updater.shared.free = { [weak self] in
             guard let self else { return false }
             return !agent.working && agent.draft.isEmpty && board.cards.isEmpty && !DragHelp.shared.isOpen
-                && ![setup, liveSetup, settings].contains { $0?.isVisible == true }
+                && ![setup, liveSetup, makerSetup, settings].contains { $0?.isVisible == true }
         }
         Updater.shared.start()
     }
@@ -172,11 +172,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var desk: Settings.Desk {
         .init(
+            maker: { Maker.chosen },
+            pickMaker: { [weak self] in self?.pick($0) },
+            editMaker: { [weak self] in self?.showMaker(.chosen) },
             models: { [weak self] in self?.session.mind.models ?? [] },
             model: { [weak self] in self?.session.mind.model },
             pickModel: { [weak self] in
                 self?.session.mind.model = $0
-                UserDefaults.standard.set($0, forKey: "model")
+                Maker.chosen.savedModel = $0
                 self?.session.warm()
             },
             fast: session.mind.fast,
@@ -209,6 +212,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         get { UserDefaults.standard.bool(forKey: "menuBar") }
         set { UserDefaults.standard.set(newValue, forKey: "menuBar") }
     }
+    private func pick(_ maker: Maker) {
+        guard maker != .chosen else { return }
+        if maker.isSetUp { use(maker) } else { showMaker(maker) }
+    }
+    private func use(_ maker: Maker) {
+        session.use(maker)
+        // It has other rows now, and another height.
+        if settings?.isVisible == true { showSettings() }
+    }
+    private func showMaker(_ maker: Maker) {
+        makerSetup?.close()
+        makerSetup = glassWindow(MakerSetup(maker) { [weak self] works in
+            if works { self?.use(maker) }
+            self?.makerSetup?.close()
+        })
+    }
     private func pickLive(_ choice: String) {
         let model = Live.Model(rawValue: choice)
         session.stop()
@@ -216,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let model else { return }
         session.live.model = model
         UserDefaults.standard.set(model.rawValue, forKey: "liveModel")
-        if !LiveKey.exists { showLive() }
+        if !LiveKey.live.exists { showLive() }
     }
     @objc private func showLive() {
         liveSetup?.close()
@@ -260,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if settings?.isVisible == false { settings = nil }
         // It is hidden while the card is there, and comes back after that.
         if setup?.isVisible == false, !DragHelp.shared.isOpen { setup = nil }
-        if let next = [liveSetup, settings, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
+        if let next = [makerSetup, liveSetup, settings, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
         bar.stepBack()
     }
     @objc private func quit() { NSApp.terminate(nil) }

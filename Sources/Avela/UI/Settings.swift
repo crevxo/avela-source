@@ -4,6 +4,9 @@ import SwiftUI
 struct Settings: View {
     /// What the app does with a choice, and what it knows at the moment.
     @MainActor struct Desk {
+        var maker: () -> Maker = { .chatGPT }
+        var pickMaker: (Maker) -> Void = { _ in }
+        var editMaker: () -> Void = {}
         var models: () -> [(id: String, name: String)] = { [] }
         var model: () -> String? = { nil }
         var pickModel: (String) -> Void = { _ in }
@@ -25,6 +28,7 @@ struct Settings: View {
         var update: () -> Void = {}
     }
     let desk: Desk
+    @State private var maker = Maker.chatGPT
     @State private var models: [(id: String, name: String)] = []
     @State private var model = ""
     @State private var fast = true
@@ -42,6 +46,12 @@ struct Settings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 12)
+            row("AI") {
+                if maker != .chatGPT { Button(maker.hasOwnAddress ? "Address…" : "Key…", action: desk.editMaker).buttonStyle(.bordered) }
+                Picker("AI", selection: Binding { maker } set: { desk.pickMaker($0); refresh() }) {
+                    ForEach(Maker.allCases, id: \.self) { Text($0.name).tag($0) }
+                }
+            }
             row("Model") {
                 if models.isEmpty {
                     Text("Not connected yet").foregroundStyle(.white.opacity(0.75))
@@ -51,8 +61,10 @@ struct Settings: View {
                     }
                 }
             }
-            row("Fast answers", "Uses more of your plan") {
-                Toggle("Fast answers", isOn: Binding { fast } set: { fast = $0; desk.setFast($0) })
+            if maker == .chatGPT {
+                row("Fast answers", "Uses more of your plan") {
+                    Toggle("Fast answers", isOn: Binding { fast } set: { fast = $0; desk.setFast($0) })
+                }
             }
             row("Mouse speed") {
                 Picker("Mouse speed", selection: Binding { speed } set: { speed = $0; Hands.Speed.chosen = $0 }) {
@@ -78,9 +90,9 @@ struct Settings: View {
             row("Sounds") { Toggle("Sounds", isOn: Binding { sounds } set: { sounds = $0; Sounds.shared.on = $0 }) }
             row("Open at login") { Toggle("Open at login", isOn: Binding { login } set: { login = desk.setLogin($0) }) }
             row("Show in menu bar") { Toggle("Show in menu bar", isOn: Binding { menuBar } set: { menuBar = $0; desk.setMenuBar($0) }) }
-            row("Update by itself", newer.map { "Version \($0) is ready" } ?? "Version \(Updater.version)") {
+            row("Automatic updates", newer.map { "Version \($0) is ready" } ?? "Version \(Updater.version)") {
                 if newer != nil { Button("Update now", action: desk.update).buttonStyle(.bordered) }
-                Toggle("Update by itself", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
+                Toggle("Automatic updates", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
             }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
         }
@@ -99,6 +111,7 @@ struct Settings: View {
     }
     private func refresh() {
         // The recommended one comes first. The others keep their order.
+        maker = desk.maker()
         let all = desk.models()
         models = all.filter { $0.id == Mind.recommended } + all.filter { $0.id != Mind.recommended }
         model = desk.model() ?? ""
