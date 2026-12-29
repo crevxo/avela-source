@@ -58,6 +58,8 @@ final class Session {
     /// One yes for all: “delete these three links”. How many are left, and in which app.
     private struct Grant { let effect: Step.Effect, app: String; var left: Int }
     private var grant: Grant?, granted = false
+    /// This step only makes sure of the one before, in a dialog.
+    private var confirming = false
     /// The last of these steps that was done. The dialog that makes sure of it isn't new.
     private var sealed: (effect: Step.Effect, app: String, at: Date)?
     /// What was said while it worked. The AI gets to see it and takes in what belongs to
@@ -663,7 +665,7 @@ final class Session {
         var notes: [String] = [], changed = false
         for var step in steps {
             try check(mine)
-            (using, granted) = (nil, false)
+            (using, granted, confirming) = (nil, false, false)
             if step.action.draws {
                 if !undoing { trail.draws(over: board.cards.mapValues(\.drawing), for: errand) }
                 draw(step)
@@ -712,6 +714,8 @@ final class Session {
                     asked = next.remove(at: i).words
                     saidLately = saidLately.suffix(5) + [asked]
                     spoken.append(asked)
+                    // It may leave out some of what they said yes to.
+                    (grant, sealed) = (nil, nil)
                     if let doing = step.text { agent.mention(doing) }
                     notes.append("\(step.id ?? "") belongs to this task now.")
                 } else { notes.append("There is no \(step.id ?? "") to include any more.") }
@@ -820,7 +824,8 @@ final class Session {
             }
             if let using { used[using, default: 0] += 1 }
             if granted { grant?.left -= 1 }
-            if effect != .none { sealed = (effect, Self.front, .now) }
+            // One step has one dialog. The next of these steps is a new one.
+            if effect != .none { sealed = confirming ? nil : (effect, Self.front, .now) }
             if idle {
                 notes.append("Rehearsal at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)). Nothing was clicked. Stop here.")
                 break
@@ -966,7 +971,10 @@ final class Session {
         }
         let app = Self.front, several = [Step.Effect.send, .delete, .move].contains(effect) && !Consent.isWeighty(target)
         if several, let sealed, sealed.effect == effect, sealed.app == app, Date.now.timeIntervalSince(sealed.at) < 30,
-           await Task.detached(operation: { Hands.inDialog(keys ? nil : point) }).value { return mine == turn }
+           await Task.detached(operation: { Hands.inDialog(keys ? nil : point) }).value {
+            confirming = true
+            return mine == turn
+        }
         if several, let grant, grant.effect == effect, grant.app == app, grant.left > 0 {
             granted = true
             return mine == turn
@@ -1265,6 +1273,12 @@ final class Session {
     nonisolated static func answer(_ words: String, to question: String) -> Bool? {
         let said = bare(words).split(separator: " "), asked = bare(question).split(separator: " ")
         for acts in [["send", "submit", "post"], ["delete", "remove"], ["move"]] where said.contains(where: { acts.contains(String($0)) }) && !asked.contains(where: { acts.contains(String($0)) }) { return nil }
+        // “Yes, two of them” is no yes to all three.
+        func number(_ word: Substring) -> Int? { word == "both" ? 2 : Int(word) ?? ["two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].firstIndex(of: String(word)).map { $0 + 2 } }
+        let count = asked.compactMap(number).last ?? 1
+        if said.contains(where: { number($0).map { $0 != count } ?? false }) { return nil }
+        // That ends a conversation.
+        if ["that's all", "thats all", "that is all"].contains(where: said.joined(separator: " ").contains) { return nil }
         return answer(words)
     }
     nonisolated static func answer(_ words: String) -> Bool? {

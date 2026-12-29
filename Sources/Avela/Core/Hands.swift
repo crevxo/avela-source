@@ -630,10 +630,18 @@ final class Hands: @unchecked Sendable {
         guard allowed else { return false }
         var here: AXUIElement?
         if let point {
-            guard let owner = owners(at: point).first else { return false }
-            let app = AXUIElementCreateApplication(owner)
-            AXUIElementSetMessagingTimeout(app, 0.1)
-            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &here) == .success else { return false }
+            for owner in owners(at: point).prefix(4) {
+                let app = AXUIElementCreateApplication(owner)
+                AXUIElementSetMessagingTimeout(app, 0.1)
+                var hit: AXUIElement?
+                let answer = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+                if answer == .cannotComplete { return false }
+                guard answer == .success, let hit else { continue }
+                // Some apps keep an empty window over everything.
+                if [kAXApplicationRole, kAXWindowRole].contains(string(hit, kAXRoleAttribute)), name(hit).isEmpty { continue }
+                here = hit
+                break
+            }
         } else { here = focus() }
         for _ in 0..<25 {
             guard let now = here else { return false }

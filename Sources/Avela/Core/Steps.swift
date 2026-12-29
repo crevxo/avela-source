@@ -161,8 +161,9 @@ enum Steps {
             }
             // Drawing and waiting change nothing, so nobody should be asked about them.
             step.effect = action.acts ? effect : .none
-            if let count = try fields.number("count") {
-                guard count == count.rounded(), (1...50).contains(count) else { throw fields.trouble("needs count as a whole number from 1 to 50.") }
+            // Models like to fill it in for every step, also with 0.
+            if [.send, .delete, .move].contains(step.effect), let count = try fields.number("count"), count > 1 {
+                guard count == count.rounded(), count <= 50 else { throw fields.trouble("needs count as a whole number from 1 to 50.") }
                 step.count = Int(count)
             }
             step.yes = try fields.string("yes").map { String($0.prefix(200)) }

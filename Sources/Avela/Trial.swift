@@ -224,7 +224,7 @@ final class Trial: NSObject {
         func warm() async throws {}
         func close() {}
         func ask(_ text: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
-            for i in 1...4 { _ = try await act(["steps": [["action": "click", "x": 500, "y": 1, "effect": "delete", "count": 3]]] as JSON); print("  delete", i, "went ahead") }
+            for i in 1...4 { let note = try await act(["steps": [["action": "click", "x": 500, "y": 1, "effect": "delete", "count": 3]]] as JSON).note; print("  delete", i, note.prefix(110)) }
             return "Done."
         }
     }

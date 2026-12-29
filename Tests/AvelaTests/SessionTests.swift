@@ -124,6 +124,9 @@ import Testing
         for yes in ["Yes, delete them.", "delete them all", "yeah that's fine", "go for it", "yes all three"] { #expect(Session.answer(yes) == true, "\(yes)") }
         for not in ["yes but not the first", "delete the other one", "delete these and the photos", "all of them"] { #expect(Session.answer(not) == nil, "\(not)") }
         #expect(Session.answer("delete it", to: "Tab to send") == nil && Session.answer("yes delete them", to: "Tab to delete all 3") == true && Session.answer("yes send it", to: "Tab to delete") == nil)
+        for not in ["yes, two of them", "yes 2 of them", "yes both", "okay, that's all"] { #expect(Session.answer(not, to: "Tab to delete all 3") == nil, "\(not)") }
+        #expect(Session.answer("yes all three", to: "Tab to delete all 3") == true && Session.answer("yes both", to: "Tab to delete both") == true && Session.answer("yes all 3", to: "Tab to delete all 3") == true)
+        #expect(Session.answer("yes", to: "Tab to delete") == true && Session.answer("yes, two of them", to: "Tab to delete") == nil)
         #expect(Session.all(.delete, 3) == "delete all 3" && Session.all(.send, 2) == "send both")
     }
     @Test func erasingTextIsNoDeleting() throws {
@@ -136,6 +139,10 @@ import Testing
         #expect(!Hands.erases(back) && !Hands.erases(click))
         let three = try step(["action": "click", "x": 1, "y": 1, "effect": "delete", "count": 3])
         #expect(three.count == 3)
+        for count in [0, -1, 1] {
+            let some = try step(["action": "click", "x": 1, "y": 1, "effect": "delete", "count": count]), none = try step(["action": "click", "x": 1, "y": 1, "effect": "none", "count": count * 100])
+            #expect(some.count == 1 && none.count == 1)
+        }
         #expect(throws: (any Error).self) { try step(["action": "click", "x": 1, "y": 1, "effect": "delete", "count": 51]) }
     }
     @Test func numbersCountWhenWordsAreCompared() {
