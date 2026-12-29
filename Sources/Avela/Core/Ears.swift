@@ -56,7 +56,7 @@ enum Hearing {
     ]
     /// After one of these the rest can belong to the text itself.
     private static let dictates: Set<String> = [
-        "write", "type", "say", "says", "saying", "tell", "reply", "draft", "message", "text", "email", "note", "remind", "dictate", "ask", "called", "named",
+        "write", "type", "say", "says", "saying", "tell", "reply", "draft", "message", "text", "email", "note", "remind", "dictate", "ask", "called", "named", "remember", "means",
     ]
     private static func tokens(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init).filter { !words($0).isEmpty } }
     /// Whether nothing said later is likely to change what these words ask for.

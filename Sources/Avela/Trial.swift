@@ -64,6 +64,9 @@ final class Trial: NSObject {
             // Says something while the chosen AI works, and shows what it does with it. It
             // works in a window of our own, and nothing is really clicked or typed.
             if text == "aside" { await aside(); return NSApp.terminate(nil) }
+            // Undo and memory with the real Claude Code. Only notes are drawn, and the memory
+            // is put back as it was.
+            if text == "undo" { await undo(); return NSApp.terminate(nil) }
             // Cuts off answers of the real Claude Code and asks again. It uses a little of the plan.
             if text == "cut" { await cut(); return NSApp.terminate(nil) }
             // What is said while it works, with an AI that only pretends. Nothing is clicked or sent.
@@ -102,6 +105,37 @@ final class Trial: NSObject {
             print("  left:", session.next.map(\.words))
             session.stop()
         }
+    }
+    private func undo() async {
+        setlinebuf(stdout)
+        guard Session.ready else { return print("needs the permissions") }
+        session.use(.claudeCode, keep: false)
+        let kept = UserDefaults.standard.data(forKey: "memory")
+        func say(_ words: String) async {
+            let start = Date()
+            print("“\(words)”")
+            session.trace = { steps, note in print(String(format: "  %.1f s", Date().timeIntervalSince(start)), steps.map { "\($0.action) \($0.id ?? "") \($0.text ?? "") \($0.effect)" }, note.prefix(90).replacing("\n", with: " / ")) }
+            session.pretend(said: words)
+            repeat { try? await Task.sleep(for: .milliseconds(100)) } while host.agent.phase != .listening && Date().timeIntervalSince(start) < 25
+            for (id, card) in host.board.cards.sorted(by: { $0.key < $1.key }) { if case .note(let text, _, _, _) = card.drawing.kind { print("  =", id, text.replacing("\n", with: " / ")) } }
+        }
+        await say("Write a note with id fruit that says apple")
+        await say("Change that note to say apple and pear, and add another note with id todo that says milk")
+        await say("undo that")
+        await say("undo that")
+        await say("Remember that Sam means Sam Ortiz")
+        print("  memory:", Memory.shared.facts.map(\.text))
+        await say("Which Sam do I mean? Answer in one line.")
+        await say("Forget what I told you about Sam")
+        print("  memory:", Memory.shared.facts.map(\.text))
+        // It only says what it would do first.
+        session.idle = true
+        var type = Step(action: .type)
+        type.text = "Dear Sam, I will be late."
+        session.pretend(did: [type], in: NSWorkspace.shared.frontmostApplication?.localizedName ?? "Notes")
+        await say("undo that")
+        session.stop()
+        UserDefaults.standard.set(kept, forKey: "memory")
     }
     private func cut() async {
         setlinebuf(stdout)

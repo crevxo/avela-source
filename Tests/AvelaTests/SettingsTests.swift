@@ -14,4 +14,10 @@ import Testing
             #expect(size.width > 200 && size.width <= windowWidth - 64, "\(maker.name) needs \(size.width)")
         }
     }
+    /// The smallest Macs leave about 780 points between the menu bar and the Dock.
+    @Test func theWindowsFitASmallScreen() {
+        let guide = NSHostingView(rootView: Guide(shortcut: "⌃Space")).fittingSize, settings = NSHostingView(rootView: Settings(desk: .init(maker: { .claudeCode }))).fittingSize
+        #expect(guide.height < 780)
+        #expect(settings.height < 780)
+    }
 }

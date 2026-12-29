@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var makerSetup: NSWindow?
     private var settings: NSWindow?
     private var guide: NSWindow?
+    private var memory: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let i = CommandLine.arguments.firstIndex(of: "--gallery"), CommandLine.arguments.count > i + 1 {
@@ -34,6 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.pointer.home = { [weak self] in self?.bar.drop }
         session.showSettings = { [weak self] in self?.showSettings() }
         session.showGuide = { [weak self] in self?.showGuide() }
+        session.showMemory = { [weak self] in self?.showMemory() }
         session.needsSetup = { [weak self] in self?.showSetup() }
         let saved = UserDefaults.standard
         session.mind.fast = saved.object(forKey: "fast") as? Bool ?? true
@@ -64,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Updater.shared.free = { [weak self] in
             guard let self else { return false }
             return !agent.working && agent.draft.isEmpty && board.cards.isEmpty && !DragHelp.shared.isOpen
-                && ![setup, liveSetup, makerSetup, settings, guide].contains { $0?.isVisible == true }
+                && ![setup, liveSetup, makerSetup, settings, guide, memory].contains { $0?.isVisible == true }
         }
         Updater.shared.start()
     }
@@ -192,8 +194,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guide?.close()
         guide = glassWindow(Guide(shortcut: hotkey?.name ?? "the microphone"))
     }
+    private func showMemory() {
+        memory?.close()
+        memory = glassWindow(MemoryList())
+    }
     private var desk: Settings.Desk {
         .init(
+            memory: { [weak self] in self?.showMemory() },
             maker: { Maker.chosen },
             pickMaker: { [weak self] in self?.pick($0) },
             editMaker: { [weak self] in self?.showMaker(.chosen) },
@@ -302,7 +309,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if settings?.isVisible == false { settings = nil }
         // It is hidden while the card is there, and comes back after that.
         if setup?.isVisible == false, !DragHelp.shared.isOpen { setup = nil }
-        if let next = [makerSetup, liveSetup, settings, guide, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
+        if let next = [makerSetup, liveSetup, memory, settings, guide, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
         bar.stepBack()
     }
     @objc private func quit() { NSApp.terminate(nil) }

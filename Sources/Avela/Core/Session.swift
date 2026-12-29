@@ -60,6 +60,11 @@ final class Session {
     private var wondered: ContinuousClock.Instant?
     private var wondering: Bool { wondered.map { $0.duration(to: .now) < .seconds(90) } ?? false }
     private let chats = Chats()
+    /// What was done, for “undo that”, and the request it belongs to.
+    private var trail = Trail(), errand = 0
+    /// Taking something back isn't written down, or saying it twice would do it again.
+    private var undoing = false
+    var showMemory: () -> Void = {}
     /// When this request began. A reply in a chat only counts after that.
     private var askedAt = Date.now
     let review = Review()
@@ -245,7 +250,7 @@ final class Session {
             }
         }
         // Live takes the next clause while it still works on the one before.
-        guard !Settings.wanted(words), !Guide.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
+        guard !Settings.wanted(words), !Guide.wanted(words), !Memory.wanted(words), !Trail.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
         guess = Task {
             // Once the words hold still, they are probably all of them.
             try? await Task.sleep(for: .milliseconds(180))
@@ -286,7 +291,7 @@ final class Session {
             return
         }
         // A request that runs without Live leaves its sound behind.
-        if isLive, quick(words) != nil || Settings.wanted(words) || Guide.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
+        if isLive, quick(words) != nil || Settings.wanted(words) || Guide.wanted(words) || Memory.wanted(words) || Trail.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
         if Self.isOff(words) || Self.isEnd(words) { return stop() }
         if agent.signingIn {
@@ -316,12 +321,12 @@ final class Session {
     /// Whether this comes after what it does now. Live takes in what is said by itself.
     private func waits(_ words: String) -> Bool {
         task != nil && early == nil && spent == nil && !isLive && !Self.isChange(words)
-            && !Settings.wanted(words) && !Guide.wanted(words) && !Self.isClear(words)
+            && !Settings.wanted(words) && !Guide.wanted(words) && !Memory.wanted(words) && !Trail.wanted(words) && !Self.isClear(words)
     }
     /// Said about what it does right now, so it can't wait.
     nonisolated static func isChange(_ words: String) -> Bool {
         let said = bare(words)
-        return ["no", "nope", "wait", "actually", "hold on", "hang on", "not", "i meant", "i mean", "i said", "forget", "never mind", "nevermind", "don't", "dont", "stop", "cancel", "instead"].contains { said == $0 || said.hasPrefix($0 + " ") }
+        return Trail.wanted(words) || ["no", "nope", "wait", "actually", "hold on", "hang on", "not", "i meant", "i mean", "i said", "forget", "never mind", "nevermind", "don't", "dont", "stop", "cancel", "instead"].contains { said == $0 || said.hasPrefix($0 + " ") }
             || said.hasSuffix(" instead")
     }
     /// Takes the next one, once the one before is over.
@@ -362,6 +367,8 @@ final class Session {
         letGo()
         let hands = hands, area = (currentScreen() ?? screen).area
         pumping = Task {
+            // “Undo that” can't mean what was before those any more.
+            trail.forget()
             while !queue.isEmpty, voice {
                 let step = queue.removeFirst()
                 lately = (step, .now)
@@ -381,7 +388,12 @@ final class Session {
         Sounds.shared.play(.heard)
     }
 
-    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false, told: Bool = false) {
+    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false, told: Bool = false, undo: [Trail.Done] = []) {
+        if !guessed, undo.isEmpty, Trail.wanted(text) { return takeBack(text) }
+        if !guessed, Memory.wanted(text) {
+            if early != nil || spent != nil { halt() }
+            return showMemory()
+        }
         if !guessed, Guide.wanted(text) {
             if early != nil || spent != nil { halt() }
             return showGuide()
@@ -399,6 +411,8 @@ final class Session {
         }
         // It may have clicked already when the sentence turned out to be longer.
         let begun = early != nil && acted
+        if !begun { errand += 1 }
+        undoing = !undo.isEmpty
         task?.cancel()
         lately = nil
         wondered = nil
@@ -427,7 +441,7 @@ final class Session {
                 refused = 0
                 moving = false
                 restyled = false
-                let list = others() + Control.list(shot.controls, on: shot.area)
+                let list = (undo.isEmpty ? "" : Trail.ask(undo)) + Memory.shared.ledger + others() + Control.list(shot.controls, on: shot.area)
                 let act: Mind.Act = { [weak self] arguments in
                     guard let self else { throw CancellationError() }
                     // Opening an app is safe before the sentence is over. The rest is once it
@@ -513,8 +527,10 @@ final class Session {
         }
     }
     /// Does one thing at once, without asking the AI.
-    private func run(_ said: Step, _ words: String) {
+    private func run(_ said: Step, _ words: String, undo: Bool = false) {
         halt(keeps: true)
+        errand += 1
+        undoing = undo
         var step = said
         lately = (said, .now)
         touched = false
@@ -553,6 +569,28 @@ final class Session {
             }
         }
     }
+    /// Takes back what the last request did. What the person did is theirs.
+    private func takeBack(_ words: String) {
+        halt(keeps: true)
+        guard let last = trail.take() else {
+            // Nothing of ours, so it's meant for the app.
+            var step = Step(action: .press)
+            step.text = "cmd+z"
+            return run(step, words, undo: true)
+        }
+        if let old = last.cards {
+            for id in board.cards.keys where old[id] == nil && id != "answer" { board.close(id) }
+            for (id, drawing) in old where id != "answer" && board.cards[id]?.drawing != drawing { board.show(drawing, id: id, on: currentScreen() ?? screen) }
+        }
+        if let step = Trail.back(last.done, windowMoved: Windows.justMoved) { return run(step, words, undo: true) }
+        if last.done.isEmpty { return Sounds.shared.play(.done) }
+        ask(words, plain: true, undo: last.done)
+    }
+    private func note(_ step: Step) {
+        guard !undoing, step.action.acts else { return }
+        let target = step.control.flatMap { number in controls.first { $0.id == number }?.name } ?? ""
+        trail.add(step, in: NSWorkspace.shared.frontmostApplication?.localizedName ?? "", on: target, for: errand)
+    }
     private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
         let steps = try Steps.parse(arguments)
@@ -577,6 +615,7 @@ final class Session {
         for var step in steps {
             try check(mine)
             if step.action.draws {
+                if !undoing { trail.draws(over: board.cards.mapValues(\.drawing), for: errand) }
                 draw(step)
                 continue
             }
@@ -594,6 +633,19 @@ final class Session {
             if step.action.reads {
                 notes.append(try await look(in: step, mine))
                 try check(mine)
+                continue
+            }
+            if step.action == .remember {
+                let fact = try Memory.shared.add(step.text ?? "")
+                notes.append("Kept as m\(fact.id). The person sees it.")
+                say("I’ll remember: \(fact.text)")
+                continue
+            }
+            if step.action == .forget {
+                if let old = Memory.shared.remove(Int(step.id?.dropFirst() ?? "") ?? 0) {
+                    notes.append("Forgotten. The person sees it.")
+                    say("I forgot: \(old.text)")
+                } else { notes.append("There is no \(step.id ?? "") to forget.") }
                 continue
             }
             if step.action == .include {
@@ -632,6 +684,7 @@ final class Session {
             if step.action == .openChat {
                 let url = try chats.link(step.id, step.text)
                 guard try await hands.show(url, stop: { Current.turn != mine }) else { throw Trouble("The Claude app isn't on this Mac, or doesn't open chats.") }
+                note(step)
                 notes.append("The Claude app is in front. Look whether the right chat is open.")
                 changed = true
                 continue
@@ -709,6 +762,8 @@ final class Session {
                 break
             }
             clicked = step.point(in: area) ?? clicked
+            // Before it is done, because it may stop half way.
+            note(step)
             if step.action.acts, step.action != .window { Windows.justMoved = false }
             stepAside(true)
             typing = step.action == .type || step.action == .press
@@ -1017,6 +1072,10 @@ final class Session {
     }
     /// For trials: another AI, and words as if they had been heard.
     func pretend(_ thinker: any Thinker) { mind = thinker }
+    func pretend(did steps: [Step], in app: String) {
+        errand += 1
+        for step in steps { trail.add(step, in: app, on: "", for: errand) }
+    }
     func pretend(said words: String, more: Bool = false) {
         voice = true
         if more { hear(words) } else { heard(words) }

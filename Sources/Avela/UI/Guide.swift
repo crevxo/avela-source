@@ -10,8 +10,9 @@ struct Guide: View {
     static let parts = [
         Part(id: "At once", say: ["Scroll down", "New tab", "Click", "Again", "Split screen", "Move this to the other screen"]),
         Part(id: "Bigger jobs", say: ["Find Sam’s last email and draft a reply", "Turn this page into a checklist"], note: "It asks before it sends, pays or deletes, when it recognizes the step. Press Tab for yes."),
-        Part(id: "While it works", say: ["Then open my calendar", "No, the other tab"], note: "New requests wait their turn. Start with “no” or “actually” to change what it’s doing."),
+        Part(id: "While it works", say: ["Then open my calendar", "No, the other tab"], note: "What belongs to the task is worked in. Anything else comes after it."),
         Part(id: "Claude Code chats", say: ["Copy the essay from my Claude chat and paste it here", "Ask my essay chat for a shorter ending", "Start a new Claude chat about my trip"], note: "Turn this on in the settings first."),
+        Part(id: "Undo and memory", say: ["Undo that", "Remember that Sam means Sam Ortiz", "What do you remember?"]),
         Part(id: "Avela itself", say: ["Open your settings", "Stop", "Turn yourself off"], note: "Escape stops it too."),
     ]
     let shortcut: String
@@ -25,7 +26,7 @@ struct Guide: View {
             ForEach(Self.parts) { part in
                 VStack(alignment: .leading, spacing: 5) {
                     Text(part.id).fontWeight(.semibold)
-                    ForEach(part.say, id: \.self) { Text("“\($0)”").foregroundStyle(.white.opacity(0.9)).fixedSize(horizontal: false, vertical: true) }
+                    Text(part.say.map { "“\($0)”" }.joined(separator: "  ")).lineSpacing(3).foregroundStyle(.white.opacity(0.9)).fixedSize(horizontal: false, vertical: true)
                     if let note = part.note { Text(note).font(.callout).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true) }
                 }
             }

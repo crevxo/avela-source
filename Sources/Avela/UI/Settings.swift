@@ -4,6 +4,7 @@ import SwiftUI
 struct Settings: View {
     /// What the app does with a choice, and what it knows at the moment.
     @MainActor struct Desk {
+        var memory: () -> Void = {}
         var maker: () -> Maker = { .chatGPT }
         var pickMaker: (Maker) -> Void = { _ in }
         var editMaker: () -> Void = {}
@@ -123,6 +124,7 @@ struct Settings: View {
             if hasChats {
                 row("Claude Code chats", "Lets your AI read them") { Toggle("Claude Code chats", isOn: Binding { chats } set: { chats = $0; Chats.on = $0 }) }
             }
+            row("Memory", Memory.shared.facts.isEmpty ? "Nothing yet" : Memory.shared.facts.count == 1 ? "1 thing" : "\(Memory.shared.facts.count) things") { Button("Show…", action: desk.memory).buttonStyle(.bordered) }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
         }
         // The last row is taller than what is in it.

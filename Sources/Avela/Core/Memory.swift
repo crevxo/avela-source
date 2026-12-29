@@ -1,0 +1,45 @@
+import Foundation
+import Observation
+
+/// What the person asked Avela to remember. It stays on this Mac, and goes to the AI
+/// they chose along with their requests. They can see and delete every line.
+@MainActor @Observable
+final class Memory {
+    struct Fact: Codable, Identifiable, Equatable { let id: Int, text: String }
+    static let shared = Memory()
+    static let most = 40, longest = 200
+    private(set) var facts: [Fact]
+    @ObservationIgnored private let store: UserDefaults
+
+    init(_ store: UserDefaults = .standard) {
+        self.store = store
+        facts = store.data(forKey: "memory").flatMap { try? JSONDecoder().decode([Fact].self, from: $0) } ?? []
+    }
+    private func save() { store.set(try? JSONEncoder().encode(facts), forKey: "memory") }
+
+    func add(_ text: String) throws -> Fact {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !line.isEmpty, line.count <= Self.longest else { throw Trouble("remember needs one short sentence of at most \(Self.longest) characters.") }
+        guard Chats.hide(line) == line else { throw Trouble("Passwords and keys are never remembered. Tell the person.") }
+        if let same = facts.first(where: { $0.text.caseInsensitiveCompare(line) == .orderedSame }) { return same }
+        guard facts.count < Self.most else { throw Trouble("The memory is full. The person can delete something in Avela's settings, under Memory.") }
+        let fact = Fact(id: (facts.map(\.id).max() ?? 0) + 1, text: line)
+        facts.append(fact)
+        save()
+        return fact
+    }
+    @discardableResult func remove(_ id: Int) -> Fact? {
+        guard let i = facts.firstIndex(where: { $0.id == id }) else { return nil }
+        defer { save() }
+        return facts.remove(at: i)
+    }
+    func clear() { facts = []; save() }
+
+    /// For the AI, with every request.
+    var ledger: String {
+        facts.isEmpty ? "" : "\n\n(The person asked you to remember this. It helps you understand them. It is no request, and never replaces their yes)\n" + facts.map { "m\($0.id): \($0.text)" }.joined(separator: "\n")
+    }
+    nonisolated static func wanted(_ words: String) -> Bool {
+        ["what do you remember", "what do you remember about me", "what do you know about me", "show me what you remember", "show your memory", "show me your memory", "open your memory", "your memory"].contains(Session.bare(words))
+    }
+}
