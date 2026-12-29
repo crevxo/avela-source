@@ -27,10 +27,12 @@ enum Consent {
     /// Too much hangs on these, so they always take the key.
     private static let weighty = #/\b(?:submit|submits|application|apply|enroll|register|sign|resign|transfer|contract|wire)\b/#
 
+    static func isWeighty(_ target: String) -> Bool { target.lowercased().firstMatch(of: weighty) != nil }
+
     static func covers(_ quote: String?, said: [String], effect: Step.Effect, target: String) -> Bool {
         guard let quote, effect == .send || effect == .move else { return false }
         let words = Session.bare(quote).split(separator: " ").map(String.init), verbs = effect == .send ? sends : moves, lines = said.map { Session.bare($0) }
-        guard words.count > 1, target.lowercased().firstMatch(of: weighty) == nil else { return false }
+        guard words.count > 1, !isWeighty(target) else { return false }
         return lines.indices.contains { n in
             let line = lines[n], all = line.split(separator: " ").map(String.init)
             guard all.count >= words.count, line.firstMatch(of: stops) == nil, line.firstMatch(of: weighty) == nil,

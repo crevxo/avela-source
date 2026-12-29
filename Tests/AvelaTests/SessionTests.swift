@@ -116,6 +116,28 @@ import Testing
         for _ in 0..<10 { stretch.go(to: goal, held: true, for: 5) }
         #expect(abs(stretch.at.x) <= 1.3)
     }
+    @Test func turningOffIsUnderstoodWhenMisheard() {
+        for off in ["Show yourself off.", "uh yeah shut your self off", "should yourself off", "shot yourself off"] { #expect(Session.isOff(off), "\(off)") }
+        for no in ["show yourself", "show off", "shut the door", "cut it off"] { #expect(!Session.isOff(no), "\(no)") }
+    }
+    @Test func aYesToDeletingCanBeSaidInMoreWays() {
+        for yes in ["Yes, delete them.", "delete them all", "yeah that's fine", "go for it", "yes all three"] { #expect(Session.answer(yes) == true, "\(yes)") }
+        for not in ["yes but not the first", "delete the other one", "delete these and the photos", "all of them"] { #expect(Session.answer(not) == nil, "\(not)") }
+        #expect(Session.answer("delete it", to: "Tab to send") == nil && Session.answer("yes delete them", to: "Tab to delete all 3") == true && Session.answer("yes send it", to: "Tab to delete") == nil)
+        #expect(Session.all(.delete, 3) == "delete all 3" && Session.all(.send, 2) == "send both")
+    }
+    @Test func erasingTextIsNoDeleting() throws {
+        func step(_ json: JSON) throws -> Step { try #require(try Steps.parse(["steps": [json]]).first) }
+        for key in ["delete", "alt+delete", "cmd+delete", "cmd+x", "backspace"] {
+            let press = try step(["action": "press", "text": key])
+            #expect(Hands.erases(press), "\(key)")
+        }
+        let back = try step(["action": "press", "text": "return"]), click = try step(["action": "click", "x": 1, "y": 1])
+        #expect(!Hands.erases(back) && !Hands.erases(click))
+        let three = try step(["action": "click", "x": 1, "y": 1, "effect": "delete", "count": 3])
+        #expect(three.count == 3)
+        #expect(throws: (any Error).self) { try step(["action": "click", "x": 1, "y": 1, "effect": "delete", "count": 51]) }
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))

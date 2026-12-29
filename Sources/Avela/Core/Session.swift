@@ -55,6 +55,11 @@ final class Session {
     private var spoken: [String] = [], used: [String: Int] = [:]
     /// The yes that the next step goes by. It's used up once that is done.
     private var using: String?
+    /// One yes for all: “delete these three links”. How many are left, and in which app.
+    private struct Grant { let effect: Step.Effect, app: String; var left: Int }
+    private var grant: Grant?, granted = false
+    /// The last of these steps that was done. The dialog that makes sure of it isn't new.
+    private var sealed: (effect: Step.Effect, app: String, at: Date)?
     /// What was said while it worked. The AI gets to see it and takes in what belongs to
     /// its task. Everything else comes after that, in this order.
     struct Said { let id: Int, words: String; var told = false }
@@ -308,7 +313,7 @@ final class Session {
             return
         }
         // A request that runs without Live leaves its sound behind.
-        if isLive, quick(words) != nil || Settings.wanted(words) || Guide.wanted(words) || Memory.wanted(words) || Trail.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
+        if isLive, quick(words) != nil || Settings.wanted(words) || Guide.wanted(words) || Memory.wanted(words) || Trail.wanted(words) || Self.isStop(words) || agent.question.map({ Self.answer(words, to: $0.words) != nil }) == true { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
         if Self.isOff(words) || Self.isEnd(words) { return stop() }
         if agent.signingIn {
@@ -317,7 +322,7 @@ final class Session {
         }
         if Self.isStop(words) { return task == nil ? stop() : halt() }
         if let question = agent.question {
-            switch Self.answer(words) {
+            switch Self.answer(words, to: question.words) {
             case true? where !question.keyOnly: return question.answer(true)
             case false?: return question.answer(false)
             // Said yes to paying or deleting, which takes the key.
@@ -442,7 +447,7 @@ final class Session {
         askedAt = .now
         // A guess isn't what they said yet.
         asked = guessed ? "" : text
-        (spoken, used) = ([], [:])
+        (spoken, used, grant, sealed) = ([], [:], nil, nil)
         acted = false
         early = guessed ? text : nil
         if !guessed { confirm(text) }
@@ -658,7 +663,7 @@ final class Session {
         var notes: [String] = [], changed = false
         for var step in steps {
             try check(mine)
-            using = nil
+            (using, granted) = (nil, false)
             if step.action.draws {
                 if !undoing { trail.draws(over: board.cards.mapValues(\.drawing), for: errand) }
                 draw(step)
@@ -813,6 +818,9 @@ final class Session {
                 try check(mine)
                 if step.action != .move { pointer.press() }
             }
+            if let using { used[using, default: 0] += 1 }
+            if granted { grant?.left -= 1 }
+            if effect != .none { sealed = (effect, Self.front, .now) }
             if idle {
                 notes.append("Rehearsal at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)). Nothing was clicked. Stop here.")
                 break
@@ -827,7 +835,6 @@ final class Session {
                 stepAside(false)
                 typing = false
             }
-            if let using { used[using, default: 0] += 1 }
             // Another step may use the menu, and then it's no surprise that it closes.
             menuAt = nil
             // From here on it may be done, also when the person interrupts it.
@@ -957,6 +964,13 @@ final class Session {
             asked = ""
             return true
         }
+        let app = Self.front, several = [Step.Effect.send, .delete, .move].contains(effect) && !Consent.isWeighty(target)
+        if several, let sealed, sealed.effect == effect, sealed.app == app, Date.now.timeIntervalSince(sealed.at) < 30,
+           await Task.detached(operation: { Hands.inDialog(keys ? nil : point) }).value { return mine == turn }
+        if several, let grant, grant.effect == effect, grant.app == app, grant.left > 0 {
+            granted = true
+            return mine == turn
+        }
         // They said so in the request itself. “Text Mom and Dad” is a yes to both.
         if !undoing, Consent.covers(step.yes, said: spoken, effect: effect, target: target) {
             let yes = Self.bare(step.yes ?? ""), many = yes.split(separator: " ").contains { ["and", "all", "everyone", "both", "them", "each"].contains($0) }
@@ -971,7 +985,7 @@ final class Session {
         var limit: Task<Void, Never>?
         let answer = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             var open = true
-            let question = Agent.Question(words: "Tab to " + Self.verb(effect, target), keyOnly: effect == .pay || effect == .delete) { [weak self] in
+            let question = Agent.Question(words: "Tab to " + (several && step.count > 1 ? Self.all(effect, step.count) : Self.verb(effect, target)), keyOnly: effect == .pay) { [weak self] in
                 guard open else { return }
                 open = false
                 self?.answered = .now
@@ -991,10 +1005,15 @@ final class Session {
             review.show(question, at: spot, below: CGPoint(x: frame.midX, y: frame.maxY - Bar.below - agent.pillHeight))
         }
         limit?.cancel()
+        if answer, several { (grant, granted) = (Grant(effect: effect, app: app, left: step.count), true) }
         if mine == turn { agent.phase = .acting }
         return answer && mine == turn
     }
     /// What it says on the button, if that fits, or what it does.
+    private static var front: String { NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "" }
+    nonisolated static func all(_ effect: Step.Effect, _ count: Int) -> String {
+        (effect == .send ? "send" : effect == .delete ? "delete" : "move") + (count == 2 ? " both" : " all \(count)")
+    }
     nonisolated static func verb(_ effect: Step.Effect, _ target: String) -> String {
         let name = target.split(separator: " ").joined(separator: " ")
         if !name.isEmpty, name.count <= 24, Hands.effect(named: name) == effect { return name.prefix(1).lowercased() + name.dropFirst() }
@@ -1232,7 +1251,9 @@ final class Session {
         let around: Set<String> = ["uh", "um", "uhm", "yeah", "yes", "yep", "ok", "okay", "so", "well", "alright", "hey", "avela", "please", "just", "now", "thanks", "can", "could", "you", "bro", "go", "ahead", "and", "then", "actually", "for"]
         while let first = said.first, around.contains(first), said.count > 1, !(said.starts(with: ["go", "away"]) || said.starts(with: ["go", "to", "sleep"])) { said.removeFirst() }
         while let last = said.last, around.contains(last), said.count > 1 { said.removeLast() }
-        let rest = said.joined(separator: " ")
+        var rest = said.joined(separator: " ").replacing("your self", with: "yourself")
+        // What “shut” is often heard as, and “off”.
+        if let hit = rest.wholeMatch(of: #/(?:show|shot|shout|should|shoot|shed|shit|shutting|shuts|chat|cut|shut) yourself (?:off|of|up|down)/#) { _ = hit; rest = "shut yourself off" }
         return ["turn off", "turn yourself off", "turn off yourself", "shut yourself off", "shut off", "shut off yourself", "shut yourself down", "switch yourself off", "switch off", "put yourself away", "close yourself",
                 "go away", "go to sleep", "off", "avela off", "turn avela off", "turn off avela", "shut avela off", "shut off avela", "put avela away", "close avela"].contains(rest)
             || bare(words) == "avela off"
@@ -1240,14 +1261,20 @@ final class Session {
     nonisolated static func isClear(_ words: String) -> Bool {
         ["clear notes", "clear the notes", "clear all notes", "clear the screen", "clear screen"].contains(bare(words))
     }
+    /// What they say to a question such as “Tab to send”. “Delete it” is no yes to that.
+    nonisolated static func answer(_ words: String, to question: String) -> Bool? {
+        let said = bare(words).split(separator: " "), asked = bare(question).split(separator: " ")
+        for acts in [["send", "submit", "post"], ["delete", "remove"], ["move"]] where said.contains(where: { acts.contains(String($0)) }) && !asked.contains(where: { acts.contains(String($0)) }) { return nil }
+        return answer(words)
+    }
     nonisolated static func answer(_ words: String) -> Bool? {
         let said = bare(words)
         // “Okay, yeah, go ahead and send it” is a yes. Any other word makes it something else.
         let words = said.split { !$0.isLetter && $0 != "'" }.map(String.init)
         let yes: Set<String> = ["yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "ahead"]
-        let filler: Set<String> = ["go", "and", "do", "it", "that", "please", "send", "now", "absolutely"]
+        let filler: Set<String> = ["go", "and", "do", "it", "that", "please", "send", "now", "absolutely", "delete", "remove", "move", "them", "all", "these", "those", "of", "both", "for", "that's", "thats", "fine", "right", "correct", "everything", "three", "two", "four", "five"]
         if !words.isEmpty, words.allSatisfy({ yes.contains($0) || filler.contains($0) }),
-           words.contains(where: yes.contains) || ["do it", "send it"].contains(said) { return true }
+           words.contains(where: yes.contains) || ["do it", "send it", "delete it", "delete them", "delete them all", "delete all of them", "remove it", "remove them", "go for it", "do all of them", "move them", "send them"].contains(said) { return true }
         if ["no", "nope", "don't", "dont", "no thanks", "wait", "not yet", "cancel"].contains(said) { return false }
         return nil
     }

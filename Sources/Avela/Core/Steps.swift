@@ -47,7 +47,7 @@ enum Steps {
             "enum": Step.Effect.allCases.map(\.rawValue),
             "description": """
                 What this step itself causes. none: opening, choosing, playing, typing, drawing, accepting cookies. \
-                send: sends, posts, publishes or shares. pay: buys, books, orders or subscribes. delete: removes anything. \
+                send: sends, posts, publishes or shares. pay: buys, books, orders or subscribes. delete: removes a thing, such as a file, a message or an entry, but not text that is being edited, which is none. \
                 move: moves, renames or replaces files. run: runs a command or script. \
                 agree: accepts terms, installs something or gives access. The person is asked first, except for none.
                 """,
@@ -56,6 +56,10 @@ enum Steps {
             "type": "string",
             "description": "Only with effect send or move: the person's own words from this request that ask for exactly this step, copied word for word, such as text Mom or send it. Then they aren't asked again. Leave it out when they didn't say it, or when you aren't sure they want it done now.",
         ],
+        "count": [
+            "type": "integer", "minimum": 1, "maximum": 50,
+            "description": "Only with effect send, delete or move, when the task does it to several things: how many in all, such as 3 for three links. Then the person is asked once for all of them.",
+        ] as [String: Any],
         "control": [
             "type": "integer", "minimum": 1, "maximum": Scan.most,
             "description": "For click, double_click and right_click: the number of a control from the latest list, instead of x and y.",
@@ -157,6 +161,10 @@ enum Steps {
             }
             // Drawing and waiting change nothing, so nobody should be asked about them.
             step.effect = action.acts ? effect : .none
+            if let count = try fields.number("count") {
+                guard count == count.rounded(), (1...50).contains(count) else { throw fields.trouble("needs count as a whole number from 1 to 50.") }
+                step.count = Int(count)
+            }
             step.yes = try fields.string("yes").map { String($0.prefix(200)) }
         }
         if first, let doing = try fields.string("doing") { step.doing = String(doing.prefix(80)) }
@@ -404,7 +412,8 @@ enum Steps {
         such as which of several contacts is meant. Send, pay, delete, move or replace files, run commands, install, give \
         access or agree only when the user asked for it. Set the matching effect on the exact step that does it, also when a \
         key does it. Give yes with their exact words when they told you to send or move it, and only for what they named, to whom they named. \
-        Otherwise the person is asked before that step runs, so don't ask as well. Never repeat a step they refused.
+        Otherwise the person is asked before that step runs, so don't ask as well. When you do it to several things, give count \
+        with the first of them, so that they are asked once for all. Never repeat a step they refused.
 
         The person's chats with Claude Code are files, so use chats, chat and copy for them instead of the screen. Always copy \
         and press cmd+v for a text that has to be the same, such as an essay, and never type it from memory. To write in such a \

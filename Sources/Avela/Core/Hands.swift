@@ -615,7 +615,32 @@ final class Hands: @unchecked Sendable {
         default:
             break
         }
+        // Taking out text while writing isn't deleting anything, and cmd+z brings it back.
+        if found == .none, step.effect == .delete, Self.erases(step), let role = Self.focused()?.role, Self.writable.contains(role) { return .none }
         return Self.stronger(step.effect, found)
+    }
+    /// Keys that take out text where the cursor is.
+    static func erases(_ step: Step) -> Bool {
+        if step.action == .type { return true }
+        guard step.action == .press, let keys = try? Steps.shortcut(step.text ?? "") else { return false }
+        return keys == "cmd+x" || ["delete", "forwarddelete"].contains(keys.split(separator: "+").last.map(String.init) ?? "")
+    }
+    /// Whether what a click or key reaches is in a dialog, such as “Delete this link?”.
+    static func inDialog(_ point: CGPoint?) -> Bool {
+        guard allowed else { return false }
+        var here: AXUIElement?
+        if let point {
+            guard let owner = owners(at: point).first else { return false }
+            let app = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &here) == .success else { return false }
+        } else { here = focus() }
+        for _ in 0..<25 {
+            guard let now = here else { return false }
+            if string(now, kAXRoleAttribute) == kAXSheetRole || ["AXDialog", "AXApplicationDialog", "AXApplicationAlertDialog"].contains(string(now, kAXSubroleAttribute)) { return true }
+            here = element(now, kAXParentAttribute)
+        }
+        return false
     }
 
     /// The control with the keyboard, which is what a key is about to reach.

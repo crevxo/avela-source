@@ -39,6 +39,8 @@ struct Step: Equatable, Sendable {
     var effect = Effect.none
     /// The person's own words that ask for exactly this.
     var yes: String?
+    /// How many things this effect is for in the whole task, such as three links to delete.
+    var count = 1
     var x: Double?, y: Double?
     /// The number of a control from the list, instead of a place.
     var control: Int?
