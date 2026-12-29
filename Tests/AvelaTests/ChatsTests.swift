@@ -93,6 +93,24 @@ final class ChatsTests {
         #expect(try Steps.parse(["steps": [["action": "open_chat", "id": "new", "text": "Hello"], ["action": "reply", "id": "new"]]]).map(\.action) == [.openChat, .reply])
         #expect(throws: (any Error).self) { try Steps.parse(["steps": [["action": "open_chat", "id": "https://x"]]]) }
     }
+    @Test func picturesAreFoundAndShown() async throws {
+        func send(_ files: String) -> String { #"{"type":"assistant","cwd":"\#(folder.path)","message":{"content":[{"type":"tool_use","name":"SendUserFile","input":{"files":[\#(files)]}}]}}"# }
+        let space = CGColorSpaceCreateDeviceRGB(), art = CGContext(data: nil, width: 800, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let picture = folder.appending(path: "chart.png")
+        try NSBitmapImageRep(cgImage: art.makeImage()!).representation(using: .png, properties: [:])!.write(to: picture)
+        let since = Date.now
+        try write("a", [title("Charts"), line("user", "Draw it", at: .now), send(#""chart.png", "notes.txt", "https://a.b/x.png", "/gone/old.jpg""#), line("assistant", "Here it is", at: .now, end: true), line("user", "Thanks")])
+        let chats = Chats(folder)
+        #expect(try chats.find("charts").contains("c1") && chats.show("c1", nil).contains("Here it is (with 2 pictures: chart.png, old.jpg)"))
+        #expect(try chats.pictures("c1-2").map(\.lastPathComponent) == ["chart.png"])
+        #expect(throws: (any Error).self) { try chats.pictures("c1-1") }
+        try write("a", [title("Charts"), line("user", "Draw it", at: .now), send(#""chart.png""#), line("assistant", "Here it is", at: .now, end: true)])
+        var seen: [URL] = []
+        #expect(try await chats.reply("c1", since: since, patience: 5, every: 0.03, seen: { seen = $0 }, stop: { false }).contains("with a picture") && seen.map(\.lastPathComponent) == ["chart.png"])
+        #expect(Picture.size(picture, within: CGSize(width: 360, height: 320)) == CGSize(width: 360, height: 180) && Picture.thumbnail(picture)?.width == 800)
+        #expect(Picture.size(folder.appending(path: "none.png"), within: CGSize(width: 9, height: 9)) == nil)
+    }
     @Test func keysAreHiddenAndNothingIsReadWhenItIsOff() throws {
         #expect(Chats.hide("key sk-ant-api03-abcdefghijklmnop and ghp_abcdefghijklmnopqrstuvwx, password: hunter2 ok") == "key [hidden key] and [hidden key], password: [hidden] ok")
         #expect(Chats.hide("The password field is on the left") == "The password field is on the left")

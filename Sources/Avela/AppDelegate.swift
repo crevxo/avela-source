@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var liveSetup: NSWindow?
     private var makerSetup: NSWindow?
     private var settings: NSWindow?
+    private var guide: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let i = CommandLine.arguments.firstIndex(of: "--gallery"), CommandLine.arguments.count > i + 1 {
@@ -32,6 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.letGo = { [weak self] in self?.bar.letGo() }
         session.pointer.home = { [weak self] in self?.bar.drop }
         session.showSettings = { [weak self] in self?.showSettings() }
+        session.showGuide = { [weak self] in self?.showGuide() }
         session.needsSetup = { [weak self] in self?.showSetup() }
         let saved = UserDefaults.standard
         session.mind.fast = saved.object(forKey: "fast") as? Bool ?? true
@@ -43,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             bar.panel.orderFrontRegardless()
             return Trial(self, session).run(CommandLine.arguments[i + 1])
         }
+        if Move.offer() { return NSApp.terminate(nil) }
         hotkey = Hotkey { [weak self] in MainActor.assumeIsolated { self?.toggle() } }
         NSApp.setActivationPolicy(.regular)
         makeMenu()
@@ -61,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Updater.shared.free = { [weak self] in
             guard let self else { return false }
             return !agent.working && agent.draft.isEmpty && board.cards.isEmpty && !DragHelp.shared.isOpen
-                && ![setup, liveSetup, makerSetup, settings].contains { $0?.isVisible == true }
+                && ![setup, liveSetup, makerSetup, settings, guide].contains { $0?.isVisible == true }
         }
         Updater.shared.start()
     }
@@ -78,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Straight out as the drop, ready to listen.
             session.listen()
             bar.open(asDrop: true)
+            hint()
         }
         bar.stepBack()
         return false
@@ -92,7 +96,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func toggle() {
         if agent.working { return session.stop() }
         session.listen()
-        if Session.ready { bar.open(asDrop: true) }
+        if Session.ready {
+            bar.open(asDrop: true)
+            hint()
+        }
+    }
+    /// Once, for everybody who had Avela before there was a guide.
+    private func hint() {
+        guard !UserDefaults.standard.bool(forKey: "guideSeen") else { return }
+        UserDefaults.standard.set(true, forKey: "guideSeen")
+        session.say("New: ask me “What can you do?”")
     }
 
     /// For its shortcuts. Without an Edit menu, copy, paste and select all don't work in the bar.
@@ -156,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func fill(_ menu: NSMenu) {
         if bar.flight.isOut { add("Put Away", #selector(tuck), to: menu) }
         if !board.cards.isEmpty { add("Clear Notes", #selector(clear), to: menu) }
+        add("What You Can Say", #selector(showGuide), to: menu)
     }
     private func add(_ title: String, _ action: Selector, to menu: NSMenu, key: String = "") {
         menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
@@ -172,6 +186,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showSettings() {
         settings?.close()
         settings = glassWindow(Settings(desk: desk))
+    }
+    @objc private func showGuide() {
+        UserDefaults.standard.set(true, forKey: "guideSeen")
+        guide?.close()
+        guide = glassWindow(Guide(shortcut: hotkey?.name ?? "the microphone"))
     }
     private var desk: Settings.Desk {
         .init(
@@ -283,7 +302,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if settings?.isVisible == false { settings = nil }
         // It is hidden while the card is there, and comes back after that.
         if setup?.isVisible == false, !DragHelp.shared.isOpen { setup = nil }
-        if let next = [makerSetup, liveSetup, settings, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
+        if let next = [makerSetup, liveSetup, settings, guide, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
         bar.stepBack()
     }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -293,7 +312,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         setup?.close()
         session.warm()
         bar.open()
-        bar.stepBack()
+        // Once, so that people know what there is to say.
+        if UserDefaults.standard.bool(forKey: "guideSeen") { bar.stepBack() } else { showGuide() }
     }
     @objc private func showSetup() {
         if DragHelp.shared.goOn() { return }

@@ -63,6 +63,13 @@ enum Slot {
         save(ball(1024, mark: 0), "drop")
         // macOS puts the picture on a tile of its own, so only that part is drawn.
         save(ball(1024 / tile, mark: mark).frame(width: 1024, height: 1024).clipped(), "drop-mark")
+        // What lies behind the icons in the disk image, 640 by 400, once and twice as large.
+        for scale in [1.0, 2.0] {
+            let renderer = ImageRenderer(content: Disk())
+            renderer.scale = scale
+            guard let image = renderer.cgImage else { continue }
+            try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?.write(to: URL(filePath: folder).appending(path: scale == 1 ? "disk.png" : "disk@2x.png"))
+        }
         func row(_ side: CGFloat) -> some View {
             HStack(spacing: side * 0.1) {
                 ZStack { paper(side); ball(side, mark: 0) }.frame(width: side, height: side)
@@ -71,5 +78,24 @@ enum Slot {
             }
         }
         save(VStack { row(320); row(110); row(64) }.padding(20).background(Color(white: 0.22)), "compare")
+    }
+}
+
+/// Avela on the left, an arrow, and Applications on the right.
+private struct Disk: View {
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [Color(red: 0.93, green: 0.96, blue: 1), Color(red: 0.80, green: 0.89, blue: 0.99)], startPoint: .top, endPoint: .bottom)
+            Path { path in
+                path.move(to: CGPoint(x: 268, y: 186))
+                path.addLine(to: CGPoint(x: 366, y: 186))
+                path.move(to: CGPoint(x: 346, y: 166))
+                path.addLine(to: CGPoint(x: 368, y: 186))
+                path.addLine(to: CGPoint(x: 346, y: 206))
+            }
+            .stroke(Color(red: 0.12, green: 0.45, blue: 0.95), style: StrokeStyle(lineWidth: 7, lineCap: .round, lineJoin: .round))
+            Text("Drag Avela into Applications").font(.system(size: 17, weight: .semibold)).foregroundStyle(Color(red: 0.10, green: 0.17, blue: 0.30)).position(x: 320, y: 318)
+        }
+        .frame(width: 640, height: 400)
     }
 }

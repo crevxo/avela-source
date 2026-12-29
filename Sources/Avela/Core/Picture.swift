@@ -1,3 +1,4 @@
+import ImageIO
 import AppKit
 
 /// The last picture of the screen, to find out what a note would lie on.
@@ -39,5 +40,23 @@ struct Picture {
             color.append(Int(mean.rounded()))
         }
         return String(format: "#%02x%02x%02x", color[0], color[1], color[2])
+    }
+}
+
+extension Picture {
+    /// How large a picture file is shown so that all of it fits.
+    static func size(_ file: URL, within room: CGSize) -> CGSize? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil), let facts = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              var w = (facts[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue, var h = (facts[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, w > 0, h > 0
+        else { return nil }
+        // Photos can lie on their side.
+        if let way = (facts[kCGImagePropertyOrientation] as? NSNumber)?.intValue, way >= 5 { (w, h) = (h, w) }
+        let part = min(1, room.width / w, room.height / h)
+        return CGSize(width: max(60, (w * part).rounded()), height: max(40, (h * part).rounded()))
+    }
+    /// Small enough to be drawn at once, however large the file is.
+    static func thumbnail(_ file: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(file as CFURL, nil) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: 900] as CFDictionary)
     }
 }

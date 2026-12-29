@@ -11,6 +11,8 @@ struct Drawing: Equatable {
     enum Kind: Equatable {
         case note(text: String, background: String?, color: String?, size: Double?)
         case sketch(CGSize, [Stroke])
+        /// A file, as large as it is shown.
+        case picture(URL, CGSize)
         /// From and to, inside its own frame.
         case arrow(CGSize, CGPoint, CGPoint, color: String?)
     }
@@ -97,6 +99,7 @@ final class Board {
             case .note(let text, _, _, _): "note \(id): \(text.replacing("\n", with: " / ").prefix(300))"
             case .sketch: "sketch \(id)"
             case .arrow: "arrow \(id)"
+            case .picture(let file, _): "\(id): a picture, \(file.lastPathComponent)"
             case nil: nil
             }
         }
@@ -163,7 +166,9 @@ final class Board {
                 far < 14 || card.panel.frame.insetBy(dx: Self.margin, dy: Self.margin).contains(mouse)
             }
             if card.over != over { card.over = over }
-            let through = !(over && far < 13)
+            // A picture opens with a click.
+            let opens = if case .picture = card.drawing.kind { true } else { false }
+            let through = !(over && (opens || far < 13))
             if card.panel.ignoresMouseEvents != through { card.panel.ignoresMouseEvents = through }
         }
     }
@@ -205,6 +210,8 @@ private struct CardView: View {
             NoteView(text: text, background: background, color: color, size: size, answer: card.drawing.centered, wide: card.drawing.wide)
         case .sketch(let size, let strokes):
             SketchView(size: size, strokes: strokes)
+        case .picture(let file, let size):
+            PictureView(file: file, size: size)
         case .arrow(let size, let from, let to, let color):
             ArrowView(from: from, to: to, color: Color(hex: color) ?? Mark.hue)
                 .frame(width: size.width, height: size.height)
@@ -221,7 +228,6 @@ private struct NoteView: View {
     let answer: Bool
     let wide: Bool
     @State private var written = false
-    @State private var lingers = false
     @State private var sizing = false
 
     var body: some View {
@@ -232,8 +238,7 @@ private struct NoteView: View {
         let back = Color(hex: paper) ?? .black
         let ink = Color(hex: Ink.on(paper, wanted: color)) ?? .white
         // Only one line can grow with the pen. More need their room at once.
-        // The pen has one size, however large the words are.
-        let tip = min(17, points * 0.88)
+        let tip = max(2, points * 0.12)
         let grows = answer && !wide && !text.contains("\n") && Bar.width(text, points) < 400
         let most = wide ? 400 : max(400, points * 14)
         let long = wide || text.split(separator: "\n").contains { Bar.width(String($0), points) > most - points * 1.5 }
@@ -242,12 +247,6 @@ private struct NoteView: View {
             back: bare ? nil : .init(color: back, radius: points * 1.1, side: points * 0.75, grows: grows)
         ) { done in
             written = done
-            guard done, answer else { return }
-            lingers = true
-            Task {
-                try? await Task.sleep(for: .seconds(1.45))
-                lingers = false
-            }
         }
         .font(.system(size: points))
         .lineSpacing(points * 0.16)
@@ -256,14 +255,6 @@ private struct NoteView: View {
         // Without a width of its own, a long one would be measured as a single line.
         .frame(width: long ? most : nil, alignment: .leading)
         .fixedSize()
-        // The pen steps out when the words are done, waits, and goes.
-        .overlay(alignment: .trailing) {
-            Circle().fill(back)
-                .frame(width: tip, height: tip)
-                .scaleEffect(lingers ? 1 : 0.2)
-                .opacity(lingers && !bare ? 1 : 0)
-                .offset(x: lingers ? tip + 9 : 0)
-        }
         // A larger size is picked up and pulled, not written again.
         .overlay {
             Rectangle().strokeBorder(style: .init(lineWidth: 1, dash: [4, 3])).foregroundStyle(.white)
@@ -271,7 +262,6 @@ private struct NoteView: View {
                 .padding(-10)
                 .opacity(sizing ? 1 : 0)
         }
-        .animation(.easeOut(duration: 0.2), value: lingers)
         .animation(.easeOut(duration: 0.1), value: points)
         .animation(.easeOut(duration: 0.1), value: sizing)
         .onChange(of: size) {
@@ -280,6 +270,36 @@ private struct NoteView: View {
                 try? await Task.sleep(for: .seconds(0.9))
                 sizing = false
             }
+        }
+    }
+}
+
+/// A picture that came with a chat. A click opens it in the app for it.
+private struct PictureView: View {
+    let file: URL
+    let size: CGSize
+    @State private var image: CGImage?
+    @State private var there = false
+
+    var body: some View {
+        ZStack {
+            Color(white: 0.1)
+            if let image { Image(decorative: image, scale: 1).resizable().interpolation(.high) }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipShape(.rect(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(.white.opacity(0.18), lineWidth: 1))
+        .shadow(color: .black.opacity(0.35), radius: 12, y: 5)
+        .scaleEffect(there ? 1 : 0.92)
+        .opacity(there ? 1 : 0)
+        .onTapGesture { NSWorkspace.shared.open(file) }
+        .help("Open")
+        .accessibilityLabel("Picture, " + file.lastPathComponent)
+        .accessibilityAddTraits(.isButton)
+        .task(id: file) {
+            let file = file
+            image = await Task.detached { Picture.thumbnail(file) }.value
+            withAnimation(.easeOut(duration: 0.18)) { there = true }
         }
     }
 }

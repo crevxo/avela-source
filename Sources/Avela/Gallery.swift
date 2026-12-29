@@ -26,7 +26,7 @@ final class Gallery {
             // The two windows the person sets things up in.
             back.contentView = NSHostingView(rootView: Self.backgrounds[0].1)
             back.orderFrontRegardless()
-            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("maker-key", AnyView(MakerSetup(.claude) { _ in })), ("maker-code", AnyView(MakerSetup(.claudeCode) { _ in })), ("maker-local", AnyView(MakerSetup(.local) { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.3 Astra"), (Mind.recommended, "GPT-6.1 Terra")] }, model: { Mind.recommended }, live: { Live.Model.mini.rawValue }))))] {
+            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("maker-key", AnyView(MakerSetup(.claude) { _ in })), ("guide", AnyView(Guide(shortcut: "⌃Space"))), ("maker-code", AnyView(MakerSetup(.claudeCode) { _ in })), ("maker-local", AnyView(MakerSetup(.local) { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.3 Astra"), (Mind.recommended, "GPT-6.1 Terra")] }, model: { Mind.recommended }, live: { Live.Model.mini.rawValue }))))] {
                 let host = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark).environment(\.controlActiveState, .key))
                 let window = FloatingPanel(size: host.fittingSize)
                 window.contentView = host
@@ -164,6 +164,11 @@ final class Gallery {
         await photo(path + "-5c-big", 0.5)
         board.close("answer")
         await photo(path + "-5d-wipe", 0.02)
+        if let i = CommandLine.arguments.firstIndex(of: "--picture"), CommandLine.arguments.count > i + 1, let size = Picture.size(URL(filePath: CommandLine.arguments[i + 1]), within: CGSize(width: 360, height: 320)) {
+            board.show(.init(kind: .picture(URL(filePath: CommandLine.arguments[i + 1]), size), at: at(800 - size.width - 16, 16)), id: "picture-1", on: screen)
+            await photo(path + "-5f-picture", 0.9)
+            board.close("picture-1")
+        }
         board.show(.init(kind: .note(text: "The school profile is open. Two assignments are due this week: the statistics packet on Thursday and the English essay on Friday. Do you want me to open the packet first?", background: nil, color: nil, size: nil), at: CGPoint(x: visible.midX, y: visible.maxY - 82 - agent.pillHeight), centered: true, wide: true), id: "answer", on: screen)
         await photo(path + "-5e-long", 3.4)
         board.close("answer")

@@ -34,7 +34,7 @@ enum Steps {
                 open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. Avela off stops you listening, when the person wants you off. move: point without clicking. \
                 click, double_click, right_click: at x,y. drag: from x,y to tx,ty. scroll: by dy, at x,y if given. \
                 press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. \
-                chats: finds the person's Claude Code chats by the words in text, or lists the newest without text. chat: reads the one with that id, or only what has the words in text. copy: puts one message, such as c1-4, on the clipboard word for word, or the part from the first words in text to the last words in until. reply: waits for Claude's answer in that chat and gives it to you. open_chat: shows the chat with that id in the Claude app, or with id new an empty one that has text in its field. type: text into the focused field. wait: one second. \
+                chats: finds the person's Claude Code chats by the words in text, or lists the newest without text. chat: reads the one with that id, or only what has the words in text. copy: puts one message, such as c1-4, on the clipboard word for word, or the part from the first words in text to the last words in until. reply: waits for Claude's answer in that chat and gives it to you. picture: shows the person the pictures of one message, such as c1-4. open_chat: shows the chat with that id in the Claude app, or with id new an empty one that has text in its field. type: text into the focused field. wait: one second. \
                 password: the user signs in themselves, and it returns when they have. \
                 note: short text on the screen, top left at x,y. sketch: a line drawing in x,y,w,h. \
                 arrow: from x,y to tx,ty. clear: takes away the drawing with that id, or all of them without one.
@@ -198,7 +198,7 @@ enum Steps {
             (step.id, step.text) = (id, try fields.string("text").map { String($0.prefix(8000)) })
         case .reply where (try fields.string("id")) == "new":
             step.id = "new"
-        case .chat, .copy, .reply:
+        case .chat, .copy, .reply, .picture:
             guard let id = try fields.string("id"), id.wholeMatch(of: #/[Cc][0-9]{1,4}(?:-[0-9]{1,6})?/#) != nil else { throw fields.trouble("needs id as chats gave it, such as c1 or c1-4.") }
             (step.id, step.text, step.until) = (id, try fields.string("text"), try fields.string("until"))
         case .note:
@@ -381,7 +381,7 @@ enum Steps {
         and press cmd+v for a text that has to be the same, such as an essay, and never type it from memory. To write in such a \
         chat, use open_chat with its id, click its message field, type and press return with effect send. For a new one use \
         open_chat with id new and the message as text, look whether it is in the field, and press return with effect send. Then \
-        use reply with the same id and tell the person what Claude says. The chat keeps its own model and tools. When it asks \
+        use reply with the same id and tell the person what Claude says. Pictures that come with a reply are shown to the person by themselves. You don't see them, so don't describe them. The chat keeps its own model and tools. When it asks \
         for permission, that is for the person to decide. Chats on claude.ai aren't files, so read those on the screen.
 
         Let the result speak. Don't announce routine success, narrate steps or write a plan unless asked. When the screen \

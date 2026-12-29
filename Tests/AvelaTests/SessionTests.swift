@@ -117,7 +117,7 @@ import Testing
         agent.menu = { host.dropMenu() }
         drop.offer = agent.menu
         let names = drop.menu(for: NSEvent())?.items.filter { !$0.isSeparatorItem }.map(\.title)
-        #expect(names == ["Settings", "Quit Avela"] && host.applicationDockMenu(NSApp)?.items.map(\.title) == ["Settings"])
+        #expect(names == ["What You Can Say", "Settings", "Quit Avela"] && host.applicationDockMenu(NSApp)?.items.filter { !$0.isSeparatorItem }.map(\.title) == ["What You Can Say", "Settings"])
         var taps = 0
         drop.tap = { taps += 1 }
         func mouse(_ kind: NSEvent.EventType, _ x: Double) -> NSEvent {
@@ -136,6 +136,13 @@ import Testing
     @Test func thePillNeverRepeatsThePerson() {
         #expect(Quick.step("uh scroll down").map(Session.name(of:)) ?? "Scrolling" == "Scrolling")
         #expect(["scroll down", "new tab", "open notes", "type hello", "click", "other screen"].compactMap { Quick.step($0).map(Session.name(of:)) } == ["Scrolling", "Working", "Opening Notes", "Typing", "Clicking", "Moving the window"])
+    }
+    /// Everything the guide promises is understood the way it says.
+    @Test func theGuideIsTrue() {
+        for words in Guide.parts[0].say where words != "Again" { #expect(Quick.step(words) != nil, "\(words)") }
+        for part in Guide.parts[1...2] { for words in part.say { #expect(Quick.step(words) == nil && !Session.isOff(words) && !Settings.wanted(words), "\(words)") } }
+        #expect(Settings.wanted("Open your settings") && Session.isStop("Stop") && Session.isOff("Turn yourself off"))
+        #expect(Guide.wanted("Avela, what can you do?") && Guide.wanted("Help") && !Guide.wanted("help me with this email") && !Guide.wanted("what can you do about this error"))
     }
     @Test func messagesNeverGoInThePill() {
         let agent = Agent()

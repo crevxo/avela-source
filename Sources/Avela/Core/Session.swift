@@ -76,6 +76,7 @@ final class Session {
     private var screen: NSScreen
     var currentScreen: () -> NSScreen? = { nil }
     var needsSetup: () -> Void = {}
+    var showGuide: () -> Void = {}
     var showSettings: () -> Void = {}
     /// Asked to turn off. It happens once the work is done.
     private var offWait = false
@@ -223,7 +224,7 @@ final class Session {
             }
         }
         // Live takes the next clause while it still works on the one before.
-        guard !Settings.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
+        guard !Settings.wanted(words), !Guide.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
         guess = Task {
             // Once the words hold still, they are probably all of them.
             try? await Task.sleep(for: .milliseconds(180))
@@ -325,6 +326,10 @@ final class Session {
     }
 
     func ask(_ text: String, early guessed: Bool = false, plain: Bool = false) {
+        if !guessed, Guide.wanted(text) {
+            if early != nil || spent != nil { halt() }
+            return showGuide()
+        }
         if !guessed, Settings.wanted(text) || Self.isClear(text) {
             // The first words of it may have started a request of their own.
             if early != nil || spent != nil { halt() }
@@ -637,14 +642,32 @@ final class Session {
     /// What the chats on this Mac say. Reading them takes a moment, so not on the main thread.
     private func look(in step: Step, _ mine: Int) async throws -> String {
         let chats = chats, since = askedAt, stop: @Sendable () -> Bool = { Current.turn != mine || Task.isCancelled }
-        return try await Task.detached(priority: .userInitiated) {
+        let (note, pictures) = try await Task.detached(priority: .userInitiated) { () -> (String, [URL]) in
             switch step.action {
-            case .chats: try chats.find(step.text, stop: stop)
-            case .chat: try chats.show(step.id, step.text)
-            case .copy: try chats.copy(step.id, from: step.text, to: step.until)
-            default: try await chats.reply(step.id, since: since, stop: stop)
+            case .chats: return (try chats.find(step.text, stop: stop), [])
+            case .chat: return (try chats.show(step.id, step.text), [])
+            case .copy: return (try chats.copy(step.id, from: step.text, to: step.until), [])
+            case .picture: return ("The person sees it now.", try chats.pictures(step.id))
+            default:
+                var pictures: [URL] = []
+                let answer = try await chats.reply(step.id, since: since, seen: { pictures = $0 }, stop: stop)
+                return (answer, pictures)
             }
         }.value
+        try check(mine)
+        preview(pictures)
+        return note
+    }
+    /// In the top right corner of the screen the person looks at, below each other.
+    private func preview(_ files: [URL]) {
+        let screen = currentScreen() ?? screen, area = screen.visibleFrame
+        var top = area.maxY - 16
+        for (i, file) in files.suffix(3).enumerated() {
+            guard let size = Picture.size(file, within: CGSize(width: 360, height: files.count > 1 ? 230 : 320)) else { continue }
+            guard top - size.height > area.minY else { break }
+            board.show(.init(kind: .picture(file, size), at: CGPoint(x: area.maxX - size.width - 16, y: top)), id: "picture-\(i + 1)", on: screen)
+            top -= size.height + 14
+        }
     }
     /// The screen after a step: once it has changed and then holds still. Some
     /// steps change nothing anyone can see, so don't wait long for that.
@@ -916,7 +939,7 @@ final class Session {
     }
     /// Tells the person something that is only worth a moment. It is written in the
     /// box like an answer. The bar and the pill never hold a message.
-    private func say(_ words: String) {
+    func say(_ words: String) {
         show(words)
         told = words
         Task {

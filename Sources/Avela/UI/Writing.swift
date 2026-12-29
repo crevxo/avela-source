@@ -1,12 +1,13 @@
 import SwiftUI
 
-/// Shows text up to a point, led by a dot, as if somebody writes it. The rest
+/// Shows text up to a point, led by a caret, as if somebody types it. The rest
 /// already takes its room, so nothing moves while the words arrive.
 struct Writing: TextRenderer, Animatable {
     var count: Double
     var dot: Color
     var showsDot: Bool
-    var tip: CGFloat = 12
+    /// How wide the caret is.
+    var tip: CGFloat = 2.5
     /// Which glyphs are ticks.
     var ticks: Set<Int> = []
 
@@ -14,7 +15,7 @@ struct Writing: TextRenderer, Animatable {
         get { count }
         set { count = newValue }
     }
-    /// Room for the dot after a single line. Text on several lines would spread into it
+    /// Room for the caret after a single line. Text on several lines would spread into it
     /// and break somewhere else than where it was measured.
     var room: CGFloat = 30
     var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: room) }
@@ -38,9 +39,9 @@ struct Writing: TextRenderer, Animatable {
             }
         }
         guard showsDot, let at = end ?? layout.first?.typographicBounds.rect else { return }
-        let size = tip
-        let x = end == nil ? at.minX : at.maxX + 4
-        context.fill(Path(ellipseIn: CGRect(x: x, y: at.midY - size / 2, width: size, height: size)), with: .color(dot))
+        // A caret, as in every text field, right after the last letter.
+        let x = end == nil ? at.minX : at.maxX + 2, height = at.height * 0.92
+        context.fill(Path(roundedRect: CGRect(x: x, y: at.midY - height / 2, width: tip, height: height), cornerRadius: tip / 2), with: .color(dot))
     }
 }
 
@@ -68,7 +69,7 @@ struct WrittenText: View {
     var style = ""
     /// Characters a second.
     var pace = 52.0
-    var tip: CGFloat = 12
+    var tip: CGFloat = 2.5
     var single = true
     var back: Back?
     var done: (Bool) -> Void = { _ in }
@@ -89,10 +90,10 @@ struct WrittenText: View {
             .padding(.vertical, (back?.side ?? 0) * 0.62)
             .background {
                 if let back {
-                    // Room for the pen while it writes.
-                    let reach = back.grows && writing ? 2 * back.side + width * part + tip * 1.1 : 1e4
+                    // Room for the caret while it writes.
+                    let reach = back.grows && writing ? 2 * back.side + width * part + tip + 2 : 1e4
                     Backing(reach: reach, radius: back.radius).fill(back.color)
-                        .padding(.trailing, back.grows && writing ? -tip * 1.4 : 0)
+                        .padding(.trailing, back.grows && writing ? -tip - 2 : 0)
                 }
             }
             .onAppear { write(from: 0) }

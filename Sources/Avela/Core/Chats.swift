@@ -13,6 +13,8 @@ final class Chats: @unchecked Sendable {
         let mine: Bool, text: String, at: Date
         /// The answer was over with this, and not only a step on the way.
         var last = false
+        /// Picture files that were sent with it.
+        var pictures: [URL] = []
     }
     struct Chat: Sendable { let file: URL, title: String, at: Date }
 
@@ -53,7 +55,7 @@ final class Chats: @unchecked Sendable {
             while at < raw.count {
                 let end = memchr(base + at, 10, raw.count - at).map { UnsafeRawPointer($0) - base } ?? raw.count, count = end - at
                 // Pictures and long results of tools aren't worth a look.
-                if count > 20, count < 600_000, has("\"type\":\"user\"", at, count) || has("\"type\":\"assistant\"", at, count) && has("\"text\"", at, count), !has("\"tool_result\"", at, count) {
+                if count > 20, count < 600_000, has("\"type\":\"user\"", at, count) || has("\"type\":\"assistant\"", at, count) && (has("\"text\"", at, count) || has("SendUserFile", at, count)), !has("\"tool_result\"", at, count) {
                     found.append(Data(bytes: base + at, count: count))
                 }
                 at = end + 1
@@ -65,19 +67,43 @@ final class Chats: @unchecked Sendable {
     static func messages(_ data: Data) -> [Message] {
         let clock = ISO8601DateFormatter()
         clock.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var found: [Message] = []
+        var found: [Message] = [], sent: [URL] = []
         for line in lines(data) {
             guard let entry = (try? JSONSerialization.jsonObject(with: line)) as? JSON, let kind = entry["type"] as? String, kind == "user" || kind == "assistant",
                   entry["isSidechain"] as? Bool != true, entry["isMeta"] as? Bool != true, entry["isCompactSummary"] as? Bool != true, let message = entry["message"] as? JSON
             else { continue }
             let words = message["content"] as? String ?? (message["content"] as? [JSON] ?? []).compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: "\n\n")
+            // Files are sent on their own, before the words that go with them.
+            for part in kind == "assistant" ? message["content"] as? [JSON] ?? [] : [] where (part["name"] as? String)?.hasSuffix("SendUserFile") == true {
+                sent += ((part["input"] as? JSON)?["files"] as? [String] ?? []).compactMap { picture($0, in: entry["cwd"] as? String) }
+            }
             let clean = words.trimmingCharacters(in: .whitespacesAndNewlines)
             // What the program adds on its own is in angle brackets.
             guard !clean.isEmpty, kind == "assistant" || !clean.hasPrefix("<") else { continue }
             found.append(Message(number: found.count + 1, mine: kind == "user", text: clean, at: (entry["timestamp"] as? String).flatMap(clock.date) ?? .distantPast, last: message["stop_reason"] as? String == "end_turn"))
+            if kind == "assistant" { (found[found.count - 1].pictures, sent) = (sent, []) } else { sent = [] }
         }
         return found
     }
+    /// Only files that are pictures, and only on this Mac.
+    static func picture(_ path: String, in folder: String?) -> URL? {
+        guard ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff"].contains((path as NSString).pathExtension.lowercased()), !path.contains("://") else { return nil }
+        let full = (path as NSString).expandingTildeInPath
+        if full.hasPrefix("/") { return URL(filePath: full).standardizedFileURL }
+        return folder.map { URL(filePath: $0).appending(path: full).standardizedFileURL }
+    }
+    /// The pictures of a message that are still there.
+    func pictures(_ id: String?) throws -> [URL] {
+        try Self.check()
+        let (chat, number) = try chat(id)
+        guard let number else { throw Trouble("picture needs the id of one message, such as c1-4.") }
+        guard let data = read(chat.file), let message = Self.messages(data).first(where: { $0.number == number }) else { throw Trouble("That message isn't there. Use chat to see the numbers.") }
+        guard !message.pictures.isEmpty else { throw Trouble("No picture was sent with that message.") }
+        let there = message.pictures.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard !there.isEmpty else { throw Trouble("The picture isn't on this Mac any more.") }
+        return there
+    }
+    private static func with(_ pictures: [URL]) -> String { pictures.isEmpty ? "" : " (with \(pictures.count == 1 ? "a picture" : "\(pictures.count) pictures"): \(pictures.map(\.lastPathComponent).joined(separator: ", ")))" }
     private func read(_ file: URL) -> Data? { try? Data(contentsOf: file, options: .mappedIfSafe) }
     private func name(_ chat: Chat) -> String {
         lock.withLock {
@@ -164,7 +190,7 @@ final class Chats: @unchecked Sendable {
             else { Array(all.suffix(6)) }
         guard !some.isEmpty else { return "Nothing in that chat fits." }
         let most = number == nil ? 1800 : 9000
-        return Self.note + "“\(chat.title)”, \(all.count) messages\n" + some.map { "\(short)-\($0.number) \($0.mine ? "person" : "Claude"): " + Self.hide($0.text.count > most ? $0.text.prefix(most) + "… (\($0.text.count) characters in all)" : $0.text) }.joined(separator: "\n\n")
+        return Self.note + "“\(chat.title)”, \(all.count) messages\n" + some.map { "\(short)-\($0.number) \($0.mine ? "person" : "Claude"): " + Self.hide($0.text.count > most ? $0.text.prefix(most) + "… (\($0.text.count) characters in all)" : $0.text) + Self.with($0.pictures) }.joined(separator: "\n\n")
     }
     /// Puts a message, or a part of it, on the clipboard exactly as it was written.
     func copy(_ id: String?, from: String?, to: String?) throws -> String {
@@ -217,7 +243,7 @@ final class Chats: @unchecked Sendable {
         return nil
     }
     /// Waits for what Claude answers to something that was sent after `since`.
-    func reply(_ id: String?, since: Date, patience: Double = 180, every: Double = 0.7, stop: () -> Bool) async throws -> String {
+    func reply(_ id: String?, since: Date, patience: Double = 180, every: Double = 0.7, seen: ([URL]) -> Void = { _ in }, stop: () -> Bool) async throws -> String {
         try Self.check()
         let began = Date.now
         var id = id
@@ -239,7 +265,10 @@ final class Chats: @unchecked Sendable {
                     sent = true
                     if let answer = all[(question + 1)...].last(where: { !$0.mine && $0.last }) {
                         let text = answer.text.count > 9000 ? answer.text.prefix(9000) + "… (\(answer.text.count) characters in all)" : answer.text
-                        return Self.note + "Claude answered as \(short)-\(answer.number): " + Self.hide(text)
+                        // Also the ones that came with a step on the way.
+                        let pictures = all[(question + 1)...].flatMap(\.pictures).filter { FileManager.default.fileExists(atPath: $0.path) }
+                        seen(pictures)
+                        return Self.note + "Claude answered as \(short)-\(answer.number): " + Self.hide(text) + Self.with(pictures)
                     }
                 }
             }

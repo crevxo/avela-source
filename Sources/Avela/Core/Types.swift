@@ -12,6 +12,8 @@ struct Step: Equatable, Sendable {
         /// The person's own Claude Code chats: find some, read one, copy from it, and wait
         /// for what comes back.
         case chats, chat, copy, reply
+        /// Shows the pictures of a message.
+        case picture
         /// Shows one of them in the Claude app, or a new one.
         case openChat = "open_chat"
         /// Looks at another screen from now on.
@@ -20,7 +22,7 @@ struct Step: Equatable, Sendable {
         case password
         case note, sketch, arrow, clear
         /// Only reads files, so nothing on the screen changes.
-        var reads: Bool { [.chats, .chat, .copy, .reply].contains(self) }
+        var reads: Bool { [.chats, .chat, .copy, .reply, .picture].contains(self) }
         var draws: Bool { [.note, .sketch, .arrow, .clear].contains(self) }
         var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen && !reads }
     }

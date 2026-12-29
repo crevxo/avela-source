@@ -61,6 +61,20 @@ struct UpdaterTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["here"])
         #expect(try FileManager.default.contentsOfDirectory(atPath: folder.appending(path: "here").path) == ["Avela.app"])
     }
+    @Test func itMovesOutOfTheDownloadAndOverAnOldOne() throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let new = try app("disk/Avela.app", "2.0"), place = folder.appending(path: "Applications/Avela.app")
+        try FileManager.default.createDirectory(at: place.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Move.put(new, at: place)
+        #expect(version(place) == "2.0" && version(new) == "2.0")
+        try Move.put(try app("other/Avela.app", "3.0"), at: place)
+        #expect(version(place) == "3.0")
+        #expect(throws: (any Error).self) { try Move.put(folder.appending(path: "none.app"), at: place) }
+        let left = try FileManager.default.contentsOfDirectory(atPath: place.deletingLastPathComponent().path)
+        #expect(version(place) == "3.0" && left == ["Avela.app"])
+        for path in ["/Volumes/Avela/Avela.app", "/private/var/folders/x/AppTranslocation/1/d/Avela.app", "/Users/a/Downloads/Avela.app"] { #expect(Move.isNeeded(path, home: "/Users/a"), "\(path)") }
+        for path in ["/Applications/Avela.app", "/Users/a/Applications/Avela.app", "/Users/a/avela/.build/debug", "/Users/a/Developer/avela/dist/dmg/Avela.app"] { #expect(!Move.isNeeded(path, home: "/Users/a"), "\(path)") }
+    }
     @Test func theOldOneStaysWhenTheNewOneIsGone() throws {
         defer { try? FileManager.default.removeItem(at: folder) }
         let old = try app("here/Avela.app", "1.0"), done = Process()
