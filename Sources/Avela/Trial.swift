@@ -195,7 +195,9 @@ final class Trial: NSObject {
         setlinebuf(stdout)
         guard let i = CommandLine.arguments.firstIndex(of: "--image"), let image = NSImage(contentsOfFile: CommandLine.arguments[i + 1])?.cgImage(forProposedRect: nil, context: nil, hints: nil),
               let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [:]) else { return }
-        for said in ["Send this email", "Change Thursday to Friday and then send it", "Make the greeting friendlier", "Add that I'll bring snacks", "Draft a line about snacks but don't send it", "Finish this up for me", "Send it if the date is right", "Remove the attachment, the subject and the recipient from this email"] {
+        // --say: only these words.
+        let own = CommandLine.arguments.firstIndex(of: "--say").map { [CommandLine.arguments[$0 + 1]] }
+        for said in own ?? ["Send this email", "Change Thursday to Friday and then send it", "Make the greeting friendlier", "Add that I'll bring snacks", "Draft a line about snacks but don't send it", "Finish this up for me", "Send it if the date is right", "Remove the attachment, the subject and the recipient from this email"] {
             let ai = ClaudeCode(instructions: Steps.instructions, tool: Steps.schema, model: nil), shot = Shot(jpeg: jpeg, area: .zero, display: 0, look: 0)
             var rounds = 0, lines: [String] = []
             let act: Thinker.Act = { arguments in
