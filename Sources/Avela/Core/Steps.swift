@@ -418,6 +418,10 @@ enum Steps {
         away, without the tool: plain text, usually one line, no markdown. Never say something is done unless the latest image \
         shows it.
 
+        End every answer that has words with [keep] or [brief]. The person doesn't see that. [brief] is for what they only need \
+        to notice, such as that something worked or wasn't there, and it goes away by itself. [keep] is for what they will use or \
+        come back to, such as a code, an address, a price, a list, an explanation or something they have to do.
+
         Your answer is written on the screen as the note with id answer. To change it, such as its color, size or wording, \
         send a note with id answer, the whole text and the new style, and end with an empty message. To remove it, use clear \
         with that id. Only clear everything when asked.

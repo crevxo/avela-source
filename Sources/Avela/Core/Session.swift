@@ -489,6 +489,7 @@ final class Session {
                 }
                 try await certain(mine)
                 write(reply, mine, done: true)
+                reply = Self.picked(reply).text
                 end()
                 if acted { Sounds.shared.play(.done) }
                 if reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { wondered = .now }
@@ -1050,12 +1051,12 @@ final class Session {
         }
     }
     private func write(_ words: String, _ mine: Int, done: Bool = false) {
-        let text = Self.plain(words)
+        let (said, pick) = Self.picked(words), text = Self.plain(said)
         guard mine == turn, early == nil, !restyled, !text.isEmpty else { return }
         // Short ones come at once. A longer one starts early, in a box that is
         // already as wide as it will get, so the words never move.
         if done, text.count < 48 { show(text) } else if text.count >= 48 { show(text, wide: true) }
-        if done, let time = Self.stay(text) { fade(text, after: time) }
+        if done, let time = Self.stay(text, pick) { fade(text, after: time) }
     }
     /// Answers and problems are written on the screen, right below the pill.
     private func show(_ text: String, wide: Bool = false) {
@@ -1175,12 +1176,23 @@ final class Session {
         show(words)
         fade(words, after: 6)
     }
-    /// How long something short stays, so that it can be read. Long ones, lists and
-    /// questions stay until they are closed.
-    nonisolated static func stay(_ words: String) -> Double? {
+    enum Pick: String { case keep, brief }
+    /// The AI ends an answer with [keep] or [brief]. That isn't for the person, and neither
+    /// is the start of it while the answer is still being written.
+    nonisolated static func picked(_ words: String) -> (text: String, pick: Pick?) {
+        guard let hit = words.firstMatch(of: #/\s*\[(?:(keep|brief)\]?|k|ke|kee|b|br|bri|brie)?\s*$/#) else { return (words, nil) }
+        let text = String(words[..<hit.range.lowerBound])
+        return (text == "-" ? "" : text, hit.output.1.flatMap { Pick(rawValue: String($0)) })
+    }
+    /// How long an answer stays, or nil when that is up to the person. The AI knows what it
+    /// is for. Without its word, long ones, lists and questions stay.
+    nonisolated static func stay(_ words: String, _ pick: Pick? = nil) -> Double? {
         let words = plain(words)
+        if pick == .keep || words.hasSuffix("?") { return nil }
+        // Always long enough to be read.
+        if pick == .brief { return max(6, 2 + Double(words.count) * 0.07) }
         guard words.count <= 140, !words.contains("\n"), !words.hasSuffix("?") else { return nil }
-        return max(5, 3 + Double(words.count) * 0.07)
+        return max(6, 3 + Double(words.count) * 0.07)
     }
     private var fades = 0
     private func fade(_ words: String, after seconds: Double) {

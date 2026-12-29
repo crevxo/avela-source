@@ -73,6 +73,8 @@ final class Trial: NSObject {
             // --try consent --image FILE: when the real Claude Code says that it was told to send.
             // It only sees that picture, and nothing is clicked.
             if text == "consent" { await consent(); return NSApp.terminate(nil) }
+            // --try picks --image FILE: which answers the real Claude Code lets stay.
+            if text == "picks" { await picks(); return NSApp.terminate(nil) }
             // Cuts off answers of the real Claude Code and asks again. It uses a little of the plan.
             if text == "cut" { await cut(); return NSApp.terminate(nil) }
             // What is said while it works, with an AI that only pretends. Nothing is clicked or sent.
@@ -173,6 +175,19 @@ final class Trial: NSObject {
         await say("undo that")
         session.stop()
         UserDefaults.standard.set(kept, forKey: "memory")
+    }
+    private func picks() async {
+        setlinebuf(stdout)
+        let ai = ClaudeCode(instructions: Steps.instructions, tool: Steps.schema, model: nil)
+        defer { ai.close() }
+        guard let i = CommandLine.arguments.firstIndex(of: "--image"), let image = NSImage(contentsOfFile: CommandLine.arguments[i + 1])?.cgImage(forProposedRect: nil, context: nil, hints: nil),
+              let jpeg = NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [:]) else { return }
+        for said in ["What day is the review?", "Is there an attachment?", "What's 18 percent of 64 dollars?", "Can you hear me?", "How do I take a screenshot on a Mac?", "Is there a phone number in this email?", "What's the capital of Peru?"] {
+            let shot = Shot(jpeg: jpeg, area: .zero, display: 0, look: 0)
+            let raw = (try? await ai.ask("(said aloud) " + said, shot: shot, act: { _ in ("Not done, this is a rehearsal.", nil) }, said: { _ in })) ?? "failed"
+            let (text, pick) = Session.picked(raw)
+            print("“\(said)” -> “\(text)”", pick.map(\.rawValue) ?? "no pick", Session.stay(text, pick).map { String(format: "%.0f s", $0) } ?? "stays")
+        }
     }
     private func consent() async {
         setlinebuf(stdout)

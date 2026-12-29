@@ -82,8 +82,16 @@ import Testing
         #expect(!yes("send it", "send it", on: "Submit Application") && !yes("submit my application and send it", "submit my application and send it"))
     }
     @Test func onlyShortAnswersCloseThemselves() {
-        #expect(Session.stay("Done.") == 5 && (Session.stay(String(repeating: "a", count: 100)) ?? 0) == 10)
+        #expect(Session.stay("Done.") == 6 && (Session.stay(String(repeating: "a", count: 100)) ?? 0) == 10)
         #expect(Session.stay("Which Sam?") == nil && Session.stay("Milk\nEggs") == nil && Session.stay(String(repeating: "a", count: 141)) == nil)
+    }
+    @Test func theAIPicksWhatStays() {
+        #expect(Session.picked("The code is 4821. [keep]").text == "The code is 4821." && Session.picked("The code is 4821. [keep]").pick == .keep)
+        // While it is still being written.
+        for part in ["Done. [", "Done. [br", "Done. [brief", "Done. [brief]\n"] { #expect(Session.picked(part).text == "Done.", "\(part)") }
+        #expect(Session.picked("See note [1]").text == "See note [1]" && Session.picked("Done.").pick == nil && Session.picked("- [brief]").text.isEmpty)
+        #expect(Session.stay("4821", .keep) == nil && Session.stay("Done.", .brief) == 6 && Session.stay("Which one?", .brief) == nil)
+        #expect(Session.stay(String(repeating: "a", count: 200), .brief) == 16)
     }
     @Test func theDropSwingsBackAndNeverFliesApart() {
         var stretch = Stretch()
