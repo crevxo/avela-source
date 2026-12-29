@@ -42,6 +42,19 @@ struct ClaudeCodeTests {
     private func shot(_ byte: UInt8) -> Shot { Shot(jpeg: Data([byte]), area: .zero, display: 0, look: 0) }
     private final class Box<T>: @unchecked Sendable { var value: T; init(_ value: T) { self.value = value } }
 
+    @Test func switchingClaudeAccounts() throws {
+        func read(_ json: String) throws -> ClaudeCode.Account {
+            try JSONDecoder().decode(ClaudeCode.Account.self, from: Data(json.utf8))
+        }
+        let first = try read(#"{"loggedIn":true,"authMethod":"claude.ai","email":"a@example.org"}"#)
+        let other = try read(#"{"loggedIn":true,"authMethod":"claude.ai","email":"b@example.org"}"#)
+        let offline = try read(#"{"loggedIn":false}"#)
+        let api = try read(#"{"loggedIn":true,"authMethod":"api_key"}"#)
+        #expect(first.active && other.changed(from: first))
+        #expect(!first.changed(from: first) && !offline.changed(from: first))
+        #expect(!api.active && first.changed(from: offline))
+    }
+
     @Test func usageLimitUsesTheBackupUntilDisabled() async throws {
         let primary = FakeClaude(["You've hit your limit · resets later"])
         primary.error = true

@@ -108,7 +108,7 @@ final class ClaudeCode: Thinker {
         return nil
     }
     /// Runs one of its commands and gives what it prints.
-    nonisolated static func run(_ arguments: [String]) async throws -> String {
+    nonisolated static func run(_ arguments: [String], requireSuccess: Bool = false) async throws -> String {
         guard let program = find() else { throw Trouble("Claude Code isn’t on this Mac. Install it, then try again.") }
         let process = Process(), output = Pipe()
         process.executableURL = URL(filePath: program)
@@ -119,14 +119,43 @@ final class ClaudeCode: Thinker {
         return try await withTaskCancellationHandler {
             try Task.checkCancellation()
             try process.run()
+            if Task.isCancelled { process.terminate() }
             let data = await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value
             try Task.checkCancellation()
+            if requireSuccess {
+                await Task.detached { process.waitUntilExit() }.value
+                try Task.checkCancellation()
+                guard process.terminationStatus == 0 else { throw Trouble("Claude sign-in didn’t finish. Try again or use the Terminal command.") }
+            }
             return String(decoding: data, as: UTF8.self)
         } onCancel: { if process.isRunning { process.terminate() } }
     }
-    nonisolated static func isSignedIn() async throws -> Bool {
+    struct Account: Decodable, Equatable {
+        let loggedIn: Bool
+        let email: String?
+        let orgId: String?
+        let authMethod: String?
+        var active: Bool { loggedIn && (authMethod == nil || authMethod == "claude.ai") }
+        func changed(from old: Account) -> Bool {
+            active && (!old.active || email?.lowercased() != old.email?.lowercased() || orgId != old.orgId)
+        }
+    }
+    nonisolated static func account() async throws -> Account {
         let answer = try await run(["auth", "status"])
-        return ((try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? JSON)?["loggedIn"] as? Bool == true
+        guard let account = try? JSONDecoder().decode(Account.self, from: Data(answer.utf8)) else {
+            throw Trouble("Couldn’t read the Claude Code account. Try again.")
+        }
+        return account
+    }
+    nonisolated static func isSignedIn() async throws -> Bool {
+        try await account().active
+    }
+    nonisolated static func signIn() async throws -> Account {
+        _ = try await run(["auth", "login", "--claudeai"], requireSuccess: true)
+        return try await account()
+    }
+    static func accountChanged() {
+        UserDefaults.standard.removeObject(forKey: retryKey)
     }
     /// What the person types in Terminal. The sign-in is between them and Anthropic.
     nonisolated static var signInCommand: String {

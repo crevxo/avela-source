@@ -21,6 +21,13 @@ struct MakerSetup: View {
     }
 
     var body: some View {
+        if maker == .claudeCode && maker.isSetUp {
+            ClaudeAccountView(done: done)
+        } else {
+            setup
+        }
+    }
+    private var setup: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(maker.name).font(.system(size: 24, weight: .bold))
             Text(about).foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
@@ -95,6 +102,72 @@ struct MakerSetup: View {
                 key = ""
                 done(true)
             } catch is CancellationError {} catch { problem = error.localizedDescription }
+        }
+    }
+}
+
+/// Claude Code owns the login. Avela only displays the account it reports.
+private struct ClaudeAccountView: View {
+    let done: (Bool) -> Void
+    @State private var current: ClaudeCode.Account?
+    @State private var signingIn = false
+    @State private var problem = ""
+    @State private var operation: Task<Void, Never>?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Claude Code account").font(.system(size: 24, weight: .bold))
+            if let current {
+                Text(current.active ? (current.email ?? "Signed in to Claude") : "Not signed in to a Claude subscription")
+                    .font(.headline).textSelection(.enabled)
+            } else if problem.isEmpty {
+                Text("Checking your account…")
+            }
+            Text(signingIn ? "Finish signing in with Claude in your browser. Avela will check the account when you’re done." : "This changes the account Claude Code uses on this Mac, including in Terminal. Choose another account in your browser.")
+                .fixedSize(horizontal: false, vertical: true)
+            if !problem.isEmpty {
+                Text(problem).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Button("Copy Terminal Command") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(ClaudeCode.signInCommand, forType: .string)
+                }
+            }
+            HStack {
+                Button(signingIn ? "Cancel" : "Done") { operation?.cancel(); done(false) }
+                Spacer()
+                Button("Refresh") { check(login: false) }.disabled(operation != nil)
+                Button(signingIn ? "Signing In…" : current?.active == true ? "Switch Account…" : "Sign In…") {
+                    check(login: true)
+                }.buttonStyle(.glassProminent).tint(Mark.hue).disabled(operation != nil)
+            }
+        }
+        .windowMargins()
+        .onAppear { check(login: false) }
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func check(login: Bool) {
+        guard operation == nil else { return }
+        problem = ""
+        signingIn = login
+        operation = Task { @MainActor in
+            defer { operation = nil; signingIn = false }
+            do {
+                let next = login ? try await ClaudeCode.signIn() : try await ClaudeCode.account()
+                try Task.checkCancellation()
+                let old = current
+                current = next
+                if let old, next.changed(from: old) {
+                    ClaudeCode.accountChanged()
+                    done(true)
+                } else if login {
+                    if !next.active { problem = "Claude Code hasn’t signed in yet." }
+                    else if old?.email != nil { problem = "Claude returned the same account. Choose a different account in your browser." }
+                    else { done(true) }
+                }
+            } catch is CancellationError {} catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
         }
     }
 }
