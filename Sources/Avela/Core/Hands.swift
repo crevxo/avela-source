@@ -47,7 +47,7 @@ final class Hands: @unchecked Sendable {
         case .click:
             let spot = try needed(place), before = Self.menu(at: spot)
             try await click(spot, .left, stop)
-            return try await Self.menuNote(before, stop) { Self.menu(at: spot) }
+            return await Self.menuNote(before, stop) { Self.menu(at: spot) }
         case .doubleClick:
             try await click(needed(place), .left, times: 2, stop)
         case .rightClick:
@@ -488,7 +488,10 @@ final class Hands: @unchecked Sendable {
             let app = AXUIElementCreateApplication(owner)
             AXUIElementSetMessagingTimeout(app, 0.1)
             var hit: AXUIElement?
-            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let first = hit else { continue }
+            let answer = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
+            // The app on top is busy. What's below it isn't what the click reaches.
+            if answer == .cannotComplete { return nil }
+            guard answer == .success, let first = hit else { continue }
             // Some apps keep an empty window over everything.
             if [kAXApplicationRole, kAXWindowRole].contains(string(first, kAXRoleAttribute)), name(first).isEmpty { continue }
             for _ in 0..<3 {
@@ -501,7 +504,7 @@ final class Hands: @unchecked Sendable {
         return nil
     }
     /// What the click did to it. A slow page gets a moment to open it.
-    static func menuNote(_ before: Menu?, _ stop: @Sendable () -> Bool, _ look: @Sendable () -> Menu?) async throws -> String? {
+    static func menuNote(_ before: Menu?, _ stop: @Sendable () -> Bool, _ look: @Sendable () -> Menu?) async -> String? {
         guard let before else { return nil }
         let name = before.name.isEmpty ? "That menu" : "The menu “\(before.name.prefix(40))”"
         for _ in 0..<12 {
@@ -511,8 +514,9 @@ final class Hands: @unchecked Sendable {
                 return now.open ? "\(name) \(isOpen). Choose from it. Clicking it again would close it."
                     : "\(name) was open already, and this click closed it, even if its name still looks highlighted. Click it once more only if you need it."
             }
-            if stop() || Task.isCancelled { throw CancellationError() }
-            try await Task.sleep(for: .milliseconds(40))
+            // The click is done, so stopping here must not look as if it wasn't.
+            if stop() || Task.isCancelled { return nil }
+            try? await Task.sleep(for: .milliseconds(40))
         }
         return before.open ? nil : "\(name) didn't open. Look at the picture before clicking it again."
     }

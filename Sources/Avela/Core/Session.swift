@@ -818,6 +818,10 @@ final class Session {
                 stepAside(false)
                 typing = false
             }
+            // Another step may use the menu, and then it's no surprise that it closes.
+            menuAt = nil
+            // From here on it may be done, also when the person interrupts it.
+            acted = acted || step.action.acts
             if let note = try await Task.detached(operation: {
                 try await hands.perform(step, on: area, sure: effect != .none, stop: { [weak self] in
                     self == nil || Task.isCancelled || Current.turn != mine
@@ -827,7 +831,6 @@ final class Session {
                 if note.contains(Hands.isOpen) { menuAt = step.point(in: area) }
             }
             changed = changed || step.action != .move
-            acted = acted || step.action.acts
         }
         try check(mine)
         return (notes, changed)
