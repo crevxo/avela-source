@@ -1,0 +1,143 @@
+import AppKit
+import ApplicationServices
+
+/// Puts windows into halves of the screen, or two of them side by side.
+enum Windows {
+    enum Place: String, CaseIterable, Sendable { case left, right, top, bottom, full, middle, split, back }
+
+    /// Where it goes, in global points from the top left.
+    static func frame(_ place: Place, in area: CGRect) -> CGRect? {
+        let w = (area.width / 2).rounded(.down), h = (area.height / 2).rounded(.down)
+        return switch place {
+        case .left: CGRect(x: area.minX, y: area.minY, width: w, height: area.height)
+        case .right: CGRect(x: area.minX + w, y: area.minY, width: area.width - w, height: area.height)
+        case .top: CGRect(x: area.minX, y: area.minY, width: area.width, height: h)
+        case .bottom: CGRect(x: area.minX, y: area.minY + h, width: area.width, height: area.height - h)
+        case .full: area
+        case .middle: area.insetBy(dx: (area.width * 0.18).rounded(), dy: (area.height * 0.09).rounded())
+        case .split, .back: nil
+        }
+    }
+
+    private static let lock = NSLock()
+    /// Where windows were before, for “put it back”.
+    nonisolated(unsafe) private static var before: [(window: AXUIElement, frame: CGRect, put: CGRect)] = []
+    nonisolated(unsafe) private static var moved: ContinuousClock.Instant?
+    /// A window moved a moment ago, and nothing else was done since.
+    static var justMoved: Bool {
+        get { lock.withLock { moved.map { $0.duration(to: .now) < .seconds(90) } ?? false } }
+        set { lock.withLock { moved = newValue ? .now : nil } }
+    }
+    /// Moved a few times in a row, it still goes back to where it was at first. Once
+    /// the person has moved it themselves, that place is the one that counts.
+    private static func origin(_ window: AXUIElement, _ now: CGRect) -> CGRect {
+        lock.withLock { before.first { CFEqual($0.window, window) && near($0.put, now) }?.frame } ?? now
+    }
+
+    /// Moves the window in use, or that of `pid`. Returns a note when there is
+    /// something to say.
+    static func arrange(_ place: Place, of pid: pid_t? = nil) async throws -> String? {
+        guard let owner = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier, owner != getpid() else {
+            throw Trouble("There's no window in front to move.")
+        }
+        if place == .back {
+            let last = lock.withLock { let last = before; (before, moved) = ([], nil); return last }
+            guard !last.isEmpty else { throw Trouble("No window was moved before that.") }
+            last.forEach { move($0.window, to: $0.frame) }
+            return nil
+        }
+        let app = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(app, 0.5)
+        guard let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute) ?? (value(app, kAXWindowsAttribute) as? [AXUIElement])?.first,
+              let old = frame(window)
+        else { throw Trouble("That app has no window that can be moved.") }
+        guard value(window, "AXFullScreen") as? Bool != true else { throw Trouble("That window is in full screen. Leave full screen first.") }
+        let area = await area(around: old)
+
+        if place == .split {
+            guard let other = next(after: window, old, owner, in: area), let its = frame(other) else {
+                throw Trouble("There's no second window on this screen to put beside it.")
+            }
+            let first = [(window, origin(window, old)), (other, origin(other, its))]
+            AXUIElementPerformAction(other, kAXRaiseAction as CFString)
+            let fits = [move(other, to: frame(.right, in: area)!), move(window, to: frame(.left, in: area)!)]
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            lock.withLock { before = first.map { ($0.0, $0.1, frame($0.0) ?? $0.1) } }
+            justMoved = true
+            return fits.contains(false) ? "One of the windows can't get that small, so they overlap." : nil
+        }
+        let first = origin(window, old), fits = move(window, to: frame(place, in: area)!)
+        lock.withLock { before = [(window, first, frame(window) ?? first)] }
+        justMoved = true
+        return fits ? nil : "That window can't take exactly that size."
+    }
+
+    /// The part of its screen that the menu bar and the Dock leave free.
+    @MainActor private static func area(around frame: CGRect) -> CGRect {
+        let top = NSScreen.screens[0].frame.maxY
+        func turned(_ r: CGRect) -> CGRect { CGRect(x: r.minX, y: top - r.maxY, width: r.width, height: r.height) }
+        let screen = NSScreen.screens.max { a, b in
+            let (p, q) = (turned(a.frame).intersection(frame), turned(b.frame).intersection(frame))
+            return p.width * p.height < q.width * q.height
+        } ?? NSScreen.screens[0]
+        return turned(screen.visibleFrame)
+    }
+    /// The window right behind it on the same screen, of any app.
+    private static func next(after window: AXUIElement, _ old: CGRect, _ owner: pid_t, in area: CGRect) -> AXUIElement? {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for entry in list {
+            guard entry[kCGWindowLayer as String] as? Int == 0, let pid = entry[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = entry[kCGWindowBounds as String] as? NSDictionary, let its = CGRect(dictionaryRepresentation: bounds),
+                  its.width > 200, its.height > 150, area.contains(CGPoint(x: its.midX, y: its.midY)), !(pid == owner && near(its, old))
+            else { continue }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.3)
+            let found = (value(app, kAXWindowsAttribute) as? [AXUIElement] ?? []).first { candidate in
+                !CFEqual(candidate, window) && string(candidate, kAXSubroleAttribute) == kAXStandardWindowSubrole && frame(candidate).map { near($0, its) } == true
+            }
+            if let found { return found }
+        }
+        return nil
+    }
+    private static func near(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 4 && abs(a.minY - b.minY) < 4 && abs(a.width - b.width) < 4 && abs(a.height - b.height) < 4
+    }
+
+    /// Size, place and size again: a window is held back by the edge it is at.
+    @discardableResult
+    private static func move(_ window: AXUIElement, to frame: CGRect) -> Bool {
+        AXUIElementSetMessagingTimeout(window, 0.5)
+        var pid: pid_t = 0
+        AXUIElementGetPid(window, &pid)
+        let app = AXUIElementCreateApplication(pid), slow = "AXEnhancedUserInterface" as CFString
+        // With this on, some apps slide into place and stop halfway.
+        let was = value(app, slow as String) as? Bool == true
+        if was { AXUIElementSetAttributeValue(app, slow, kCFBooleanFalse) }
+        defer { if was { AXUIElementSetAttributeValue(app, slow, kCFBooleanTrue) } }
+        var point = frame.origin, size = frame.size
+        if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) }
+        if let value = AXValueCreate(.cgPoint, &point) { AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) }
+        if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) }
+        // Some only come in steps of a line, such as terminals.
+        return self.frame(window).map { abs($0.width - frame.width) < 30 && abs($0.height - frame.height) < 30 && abs($0.minX - frame.minX) < 30 } == true
+    }
+
+    private static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success ? value : nil
+    }
+    private static func string(_ element: AXUIElement, _ name: String) -> String? { value(element, name) as? String }
+    private static func element(_ element: AXUIElement, _ name: String) -> AXUIElement? {
+        guard let value = value(element, name), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+    private static func frame(_ window: AXUIElement) -> CGRect? {
+        guard let at = value(window, kAXPositionAttribute), let size = value(window, kAXSizeAttribute) else { return nil }
+        var point = CGPoint.zero, extent = CGSize.zero
+        guard CFGetTypeID(at) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
+              AXValueGetValue(at as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent)
+        else { return nil }
+        return CGRect(origin: point, size: extent)
+    }
+}

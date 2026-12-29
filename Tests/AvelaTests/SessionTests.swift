@@ -62,23 +62,81 @@ import Testing
         }
     }
     @Test func theDragCardNeverCoversTheWindow() {
+        let (wide, tall) = DragHelp.sizes(.init(.hands))
+        #expect(wide.width > tall.width && tall.height > wide.height && wide.height > 100 && tall.height < 320)
         let screen = CGRect(x: 0, y: 80, width: 1700, height: 1000)
         let windows: [(CGRect, DragHelp.Side)] = [
             (CGRect(x: 400, y: 400, width: 720, height: 600), .below),
             (CGRect(x: 155, y: 85, width: 740, height: 988), .right),
             (CGRect(x: 960, y: 90, width: 740, height: 980), .left),
             (CGRect(x: 1500, y: 300, width: 740, height: 700), .below),
-            (CGRect(x: 0, y: 80, width: 1700, height: 860), .above),
+            (CGRect(x: 0, y: 80, width: 1700, height: 810), .above),
         ]
         for (window, side) in windows {
-            let (card, found) = DragHelp.place(beside: window, in: screen)
+            let (card, found) = DragHelp.place(beside: window, in: screen, wide: wide, tall: tall)
             #expect(found == side && screen.contains(card))
             let both = card.intersection(window)
             #expect(both.isNull || both.width * both.height == 0, "\(window)")
         }
         // One that fills the screen leaves no place, but the card has to stay in reach.
-        #expect(screen.contains(DragHelp.place(beside: screen, in: screen).0))
-        #expect(AppTileView.file.isFileURL && AppTileView.file.writableTypes(for: .general).contains(.fileURL))
+        #expect(screen.contains(DragHelp.place(beside: screen, in: screen, wide: wide, tall: tall).0))
+    }
+    /// What System Settings gets to see of the drag, on a pasteboard of our own.
+    @Test func theCardCarriesTheAppsFile() throws {
+        let tile = AppTileView(DragHelp.State()), item = NSPasteboardItem(), board = NSPasteboard(name: .init("com.avela.test"))
+        defer { board.releaseGlobally() }
+        item.setDataProvider(tile, forTypes: [.fileURL])
+        board.clearContents()
+        #expect(board.writeObjects([item]))
+        let read = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        #expect(read?.first?.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL)
+    }
+    @Test func aWindowIsAsLargeAsWhatIsInItAndInTheMiddle() throws {
+        _ = NSApplication.shared
+        let window = AppDelegate().glassWindow(Color.red.frame(width: 440, height: 390), show: false)
+        #expect(window.frame.size == CGSize(width: 440, height: 390))
+        let screen = try #require(window.screen ?? NSScreen.main).visibleFrame
+        #expect(abs(window.frame.midX - screen.midX) < 2 && screen.contains(window.frame))
+    }
+    /// The real bar, with a click where the drop is.
+    @Test func theDropTakesClicksAndOnlyClicks() throws {
+        _ = NSApplication.shared
+        let agent = Agent()
+        agent.phase = .listening
+        let window = FloatingPanel(size: CGSize(width: 460, height: 300)), view = NSHostingView(rootView: Bar(agent: agent))
+        view.sizingOptions = []
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: .now + 0.1)
+        let middle = CGPoint(x: 230, y: 300 - 5 - Presence.size / 2)
+        let drop = try #require(view.hitTest(view.superview!.convert(middle, from: nil)) as? TouchView)
+        // Its corners are outside the circle, and the pill below has its own button.
+        #expect(!(view.hitTest(view.superview!.convert(CGPoint(x: middle.x + 21, y: middle.y + 21), from: nil)) is TouchView))
+        var taps = 0
+        drop.tap = { taps += 1 }
+        func mouse(_ kind: NSEvent.EventType, _ x: Double) -> NSEvent {
+            NSEvent.mouseEvent(with: kind, location: CGPoint(x: middle.x + x, y: middle.y), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        drop.mouseDown(with: mouse(.leftMouseDown, 0)); drop.mouseDragged(with: mouse(.leftMouseDragged, 2)); drop.mouseUp(with: mouse(.leftMouseUp, 2))
+        #expect(taps == 1)
+        // Pulled at, it only gives.
+        drop.mouseDown(with: mouse(.leftMouseDown, 0)); drop.mouseDragged(with: mouse(.leftMouseDragged, 30)); drop.mouseUp(with: mouse(.leftMouseUp, 1))
+        #expect(taps == 1)
+    }
+    @Test func theDropGoesStraightToItsIconAndFast() {
+        let slot = CGPoint(x: 1300, y: 1060), bar = CGPoint(x: 855, y: 30)
+        #expect(FlightView.spot(0, slot, bar).at == slot && FlightView.spot(1, slot, bar).at == bar)
+        // A straight line, the same slant all the way.
+        let half = FlightView.spot(0.5, slot, bar)
+        #expect(half.at == CGPoint(x: 1077.5, y: 545) && half.tangent == FlightView.spot(0.1, slot, bar).tangent)
+        // It's quick: the way home is over in a quarter of a second.
+        #expect(FlightView.time(false) * FlightView.lands < 0.25 && FlightView.time(true) < 0.3)
+        #expect(FlightView.way(0, up: false) == 0 && abs(FlightView.way(FlightView.lands, up: false) - 1) < 1e-9)
+    }
+    @Test func aTaskIsOverUnlessItAsksSomething() {
+        #expect(Session.isOver("", acted: true) && Session.isOver("It is 4 pm.", acted: false))
+        // Its own question, or words that weren't meant for it.
+        #expect(!Session.isOver("Which Sam do you mean?\n", acted: true) && !Session.isOver(" ", acted: false))
     }
     @Test func plainSettingsAreTheMacs() {
         #expect(Settings.isOwn("Avela settings") && Settings.isOwn("Avela’s settings"))
@@ -159,6 +217,40 @@ struct QuickTests {
         #expect(Quick.step("Can you open a new tab, please?")?.text == "cmd+t")
         #expect(Quick.step("Open Notes")?.text == "notes")
         #expect(Quick.step("open Google Chrome")?.text == "google chrome")
+    }
+    @Test func againAndMoreGoBackToTheLastOne() {
+        let down = Quick.step("scroll down"), up = Quick.step("scroll up a lot"), tab = Quick.step("next tab")
+        #expect(Quick.step("Again.", after: down) == down && Quick.step("one more time", after: tab) == tab)
+        #expect(Quick.step("a little more", after: down)?.dy == 260 && Quick.step("more", after: up)?.dy == -260)
+        #expect(Quick.step("too far", after: down)?.dy == -260 && Quick.step("a little more", after: tab) == nil)
+        // With nothing before it, it could mean anything.
+        #expect(Quick.step("again") == nil && Quick.step("more") == nil)
+    }
+    @Test func keysClicksAndShortTextNeedNoAI() {
+        #expect(Quick.step("Press command T.")?.text == "cmd+t" && Quick.step("press command shift t")?.text == "shift+cmd+t")
+        #expect(Quick.step("Hit enter")?.text == "return" && Quick.step("press page down")?.text == "pagedown" && Quick.step("press the escape key")?.text == "esc")
+        #expect(Quick.step("Click.")?.action == .click && Quick.step("double click this")?.action == .doubleClick)
+        // As it was said, without the period that speech adds.
+        #expect(Quick.step("Type hello.")?.text == "hello" && Quick.step("Type San Francisco")?.text == "San Francisco")
+    }
+    @Test func windowsGoWhereTheyAreTold() throws {
+        #expect(Quick.step("type hello please")?.text == "hello" && Quick.step("click it") == nil && Quick.step("click that") == nil)
+        #expect(["type faster", "type slower", "type it again here", "type everything"].allSatisfy { Quick.step($0) == nil })
+        #expect(Quick.step("Left half.")?.text == "left" && Quick.step("split screen")?.text == "split" && Quick.step("Split left to right")?.text == "split")
+        #expect(Quick.step("maximize")?.text == "full" && Quick.step("put it back")?.text == "back")
+        // One word stays an arrow key, and names are for the AI.
+        #expect(Quick.moves("left")?.count == 1 && Quick.step("left") == nil && Quick.step("put Notes on the left and Safari on the right") == nil)
+        // An odd width leaves no gap and no overlap, also on a second screen.
+        let area = CGRect(x: -1441, y: 25, width: 1441, height: 900)
+        let left = try #require(Windows.frame(.left, in: area)), right = try #require(Windows.frame(.right, in: area))
+        #expect(left.maxX == right.minX && left.minX == area.minX && right.maxX == area.maxX && left.union(right) == area)
+        #expect(try Steps.parse(["steps": [["action": "window", "text": "Left"]]])[0].text == "left")
+        #expect(throws: Trouble.self) { try Steps.parse(["steps": [["action": "window", "text": "sideways"]]]) }
+    }
+    @Test func whatOnlySoundsQuickGoesToTheAI() {
+        for text in ["type a reply to Sam", "type my name", "type hello and press enter", "type it", "type", "press send", "press the button", "press", "click the blue button", "click on Notes", "type in the search bar"] {
+            #expect(Quick.step(text) == nil, "\(text)")
+        }
     }
     @Test func anythingElseGoesToTheAI() {
         for text in ["open the email from Sam", "scroll down and click reply", "open my photos", "new tab with the news", "copy the first line"] {

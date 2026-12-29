@@ -5,6 +5,8 @@ import SwiftUI
 enum Slot {
     /// How wide the drop is, and the tile around it.
     static let drop = 0.60, tile = 0.8047
+    /// How much of the place that the Dock gives an icon the icon fills.
+    static let share = 0.927
     /// How wide the logo is in the drop.
     static let mark = 0.56
 
@@ -40,6 +42,14 @@ enum Slot {
                 Mark().fill(.white).frame(width: side * drop * mark, height: side * drop * mark)
                     .shadow(color: Color(red: 0, green: 0.16, blue: 0.5).opacity(0.35), radius: side * 0.008, y: side * 0.006)
             }
+        }
+        .frame(width: side, height: side)
+    }
+    /// The drop with the bit of tile that shows through it.
+    static func inIcon(_ side: CGFloat) -> some View {
+        ZStack {
+            paper(side).mask(Circle().frame(width: side * drop, height: side * drop))
+            ball(side, mark: mark)
         }
         .frame(width: side, height: side)
     }

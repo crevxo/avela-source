@@ -10,7 +10,7 @@ struct LiveSetup: View {
     @State private var limit = Budget.limit
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 14) {
             Text("Live").font(.system(size: 24, weight: .bold))
             Text("Reacts while you’re still talking. OpenAI charges your API key for it, apart from your ChatGPT plan. While you use it, your voice and pictures of your screen go to OpenAI.")
                 .foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
@@ -23,7 +23,6 @@ struct LiveSetup: View {
                 .labelsHidden().fixedSize()
             }
             if !problem.isEmpty { Text(problem).foregroundStyle(.orange) }
-            Spacer(minLength: 4)
             HStack {
                 Link("Get a key", destination: URL(string: "https://platform.openai.com/api-keys")!)
                 Spacer()
@@ -42,8 +41,8 @@ struct LiveSetup: View {
                 .buttonStyle(.glassProminent).tint(Mark.hue).controlSize(.large)
                 .disabled(key.isEmpty && !saved)
             }
+            .padding(.top, 10)
         }
-        .padding(26)
-        .frame(width: 420, height: 310)
+        .windowMargins()
     }
 }

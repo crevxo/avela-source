@@ -2,7 +2,7 @@
 # Builds Avela.app and puts it in Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="0.1.0"
+VERSION="0.2.0"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Avela.app"
@@ -40,7 +40,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-codesign --force --sign - "$APP"
+# With a certificate of your own, macOS knows the next build as the same app and
+# keeps its permissions. Without one, every build is a new app to it.
+SIGN="$(security find-identity -p codesigning 2>/dev/null | awk '/"Avela Signing"/ { print $2; exit }')"
+codesign --force --sign "${SIGN:--}" "$APP"
+who() { codesign -d -r- "$1" 2>/dev/null | grep '^\(# \)\{0,1\}designated' || true; }
+OLD="$(who "$INSTALLED")"
+NEW="$(who "$APP")"
 
 if pgrep -qf "$INSTALLED/Contents/MacOS/"; then
   osascript -e 'quit app id "com.avela.app"' > /dev/null 2>&1 || true
@@ -48,7 +54,9 @@ if pgrep -qf "$INSTALLED/Contents/MacOS/"; then
 fi
 rm -rf "$INSTALLED"
 ditto "$APP" "$INSTALLED"
-# Permissions belong to one exact build. Old ones look switched on and don't
-# work, so let the app ask again.
-tccutil reset All com.avela.app > /dev/null 2>&1 || true
+if [ -z "${INSTALL_DIR:-}" ] && [ "$OLD" != "$NEW" ]; then
+  # The old permissions look switched on and don't work, so let the app ask again.
+  tccutil reset All com.avela.app > /dev/null 2>&1 || true
+  echo "macOS will ask for Avela's permissions again."
+fi
 echo "Installed $INSTALLED ($(du -sh "$INSTALLED" | cut -f1))"

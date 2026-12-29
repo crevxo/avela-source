@@ -22,14 +22,31 @@ final class Gallery {
             // The two windows the person sets things up in.
             back.contentView = NSHostingView(rootView: Self.backgrounds[0].1)
             back.orderFrontRegardless()
-            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.1 Terra")] }, model: { "a" }, live: { Live.Model.mini.rawValue }))))] {
-                let window = FloatingPanel(size: CGSize(width: 460, height: name == "settings" ? 500 : 400))
-                window.contentView = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark).environment(\.controlActiveState, .key))
+            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.3 Astra"), (Mind.recommended, "GPT-6.1 Terra")] }, model: { Mind.recommended }, live: { Live.Model.mini.rawValue }))))] {
+                let host = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark).environment(\.controlActiveState, .key))
+                let window = FloatingPanel(size: host.fittingSize)
+                window.contentView = host
                 window.appearance = NSAppearance(named: .darkAqua)
-                window.setFrameOrigin(CGPoint(x: area.midX - 230, y: area.maxY - window.frame.height - 10))
+                window.setFrameOrigin(CGPoint(x: area.midX - window.frame.width / 2, y: area.maxY - window.frame.height - 6))
                 window.orderFrontRegardless()
                 await photo("\(folder)/window-\(name)")
                 window.close()
+            }
+            for need in [DragHelp.Need.hands, .screen] {
+                for side in [DragHelp.Side.below, .right] {
+                    let state = DragHelp.State(need)
+                    if need == .screen { state.got = [.hands] }
+                    let sizes = DragHelp.sizes(state), size = side == .below ? sizes.wide : sizes.tall
+                    state.side = side
+                    let window = FloatingPanel(size: size)
+                    let view = NSHostingView(rootView: DragHelpView(state: state) {})
+                    view.sizingOptions = []
+                    window.contentView = view
+                    window.setFrameOrigin(CGPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2))
+                    window.orderFrontRegardless()
+                    await photo("\(folder)/card-\(need)-\(side)")
+                    window.close()
+                }
             }
             for (name, view) in Self.backgrounds {
                 back.contentView = NSHostingView(rootView: view)

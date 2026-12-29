@@ -242,6 +242,8 @@ final class Mind {
         nonisolated static let failed = "ChatGPT couldn’t answer. Try again."
     }
 
+    /// Quick enough to feel direct, and it sees well enough to click in the right place.
+    nonisolated static let recommended = "gpt-6.1-terra"
     static let maxRounds = 40
     static let maxTurns = 30
     static let maxCorrections = 2
@@ -443,7 +445,7 @@ final class Mind {
         }
         if model == nil {
             let standard = usable.first { $0["isDefault"] as? Bool == true } ?? usable.first
-            model = models.first { $0.id == "gpt-6.1-terra" }?.id ?? standard?["model"] as? String
+            model = models.first { $0.id == Self.recommended }?.id ?? standard?["model"] as? String
         }
     }
 

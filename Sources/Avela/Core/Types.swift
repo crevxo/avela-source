@@ -7,6 +7,8 @@ struct Step: Equatable, Sendable {
     enum Action: String, CaseIterable, Sendable {
         case open, move, click, doubleClick = "double_click", rightClick = "right_click", drag
         case scroll, press, type, wait
+        /// Moves the window in use, such as to the left half.
+        case window
         /// The person signs in. Avela waits and never sees the password.
         case password
         case note, sketch, arrow, clear

@@ -166,3 +166,21 @@ struct Look: Equatable {
         grays.count == other.grays.count && zip(grays, other.grays).allSatisfy { abs(Int($0) - Int($1)) <= 6 }
     }
 }
+
+/// What macOS allows a copy of Avela that starts now.
+enum Fresh {
+    static let see = "--may-see", click = "--may-click"
+    static func allowed(_ what: String) async -> Bool {
+        guard let program = Bundle.main.executableURL else { return false }
+        return await withCheckedContinuation { next in
+            let process = Process()
+            process.executableURL = program
+            process.arguments = [what]
+            process.terminationHandler = { next.resume(returning: $0.terminationStatus == 0) }
+            do { try process.run() } catch {
+                process.terminationHandler = nil
+                next.resume(returning: false)
+            }
+        }
+    }
+}

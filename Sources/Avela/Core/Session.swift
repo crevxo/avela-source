@@ -30,6 +30,9 @@ final class Session {
     private var clicked: CGPoint?
     /// The person's last words, until they have been used as a go-ahead.
     private var asked = ""
+    /// When Avela last asked them something. Short words are the answer to that.
+    private var wondered: ContinuousClock.Instant?
+    private var wondering: Bool { wondered.map { $0.duration(to: .now) < .seconds(90) } ?? false }
     let review = Review()
     /// For trials: the steps and what came of them.
     var trace: (([Step], String) -> Void)?
@@ -65,6 +68,7 @@ final class Session {
         agent.submit = { [weak self] in self?.ask($0) }
         agent.listen = { [weak self] in self?.listen() }
         agent.stop = { [weak self] in self?.stop() }
+        agent.tap = { [weak self] in self?.tapped() }
         takeover.onPerson = { [weak self] act in
             Task { @MainActor in self?.interrupted(act) }
         }
@@ -72,6 +76,46 @@ final class Session {
         live.mayGoOn = { Budget.left }
         takeover.onEscapeTwice = { [weak self] in
             Task { @MainActor in self?.stop() }
+        }
+    }
+    /// When it stops listening by itself. Whatever it hears can become a request,
+    /// and every request uses some of the plan.
+    enum Rest: String, CaseIterable {
+        case never = "When I stop it", task = "After a task", quiet = "After a quiet minute"
+        static var chosen: Rest {
+            get { UserDefaults.standard.string(forKey: "rest").flatMap(Rest.init) ?? .quiet }
+            set { UserDefaults.standard.set(newValue.rawValue, forKey: "rest") }
+        }
+    }
+    /// The last time something was said or done.
+    private var stirred = ContinuousClock.now
+    private var resting: Task<Void, Never>?
+    /// A task is over when something was done or answered. A question back to the
+    /// person needs their answer, and words that weren't meant for it are no task.
+    nonisolated static func isOver(_ reply: String, acted: Bool) -> Bool {
+        let reply = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (acted || !reply.isEmpty) && !reply.hasSuffix("?")
+    }
+    private func restWhenQuiet() {
+        resting?.cancel()
+        resting = Task {
+            while !Task.isCancelled, voice {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                if task != nil || agent.question != nil || agent.signingIn { stirred = .now }
+                // Also when no task ever came.
+                if Rest.chosen != .never, stirred.duration(to: .now) > .seconds(60) { return stop() }
+            }
+        }
+    }
+    /// Leaves a moment to go on talking.
+    private func restAfterTask() {
+        let since = ContinuousClock.now
+        stirred = since
+        guard voice, Rest.chosen == .task else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(3))
+            if voice, task == nil, stirred == since { stop() }
         }
     }
     /// Live is on, has a key, and hasn't used up this month's money.
@@ -93,6 +137,8 @@ final class Session {
         guard !voice else { return }
         guard Self.ready else { return needsSetup() }
         voice = true
+        stirred = .now
+        restWhenQuiet()
         listens += 1
         let mine = listens
         agent.hint = ""
@@ -140,10 +186,11 @@ final class Session {
     }
     private func hear(_ words: String) {
         guard voice else { return }
+        stirred = .now
         // “Stop” doesn't wait for the end of the sentence.
         if task != nil, Self.isStop(words) { return halt() }
         guess?.cancel()
-        if task == nil, agent.question == nil, let moves = Quick.moves(words) { return move(moves, over: false) }
+        if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: false) }
         if isLive, task == nil, !Budget.left { leaveLive() }
         if isLive, Self.bare(words) != spent {
             // The line opens with the first words, so it's there by the end of the clause.
@@ -158,7 +205,7 @@ final class Session {
             // Once the words hold still, they are probably all of them.
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, voice, task == nil || isLive else { return }
-            if isLive, Quick.step(words) == nil {
+            if isLive, quick(words) == nil {
                 spent = Self.bare(words)
                 ask(words)
                 // “Send it” could still become “send it tomorrow”.
@@ -166,7 +213,7 @@ final class Session {
                 return
             }
             // There may be more to come, so only what does no harm runs now.
-            if let step = Quick.step(words) {
+            if let step = quick(words) {
                 guard step.action == .scroll || step.action == .open else { return }
                 spent = Self.bare(words)
                 run(step, words)
@@ -179,16 +226,17 @@ final class Session {
         guard voice else { return }
         agent.heard = ""
         guess?.cancel()
-        if task == nil, agent.question == nil, let moves = Quick.moves(words) { return move(moves, over: true) }
+        if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: true) }
         moved = 0
         let said = Self.bare(words)
         defer { spent = nil }
         if said == spent {
-            asked = words
+            // Not once it is over, or it would count for the next request.
+            if task != nil { asked = words }
             return
         }
         // A request that runs without Live leaves its sound behind.
-        if isLive, Quick.step(words) != nil || Settings.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
+        if isLive, quick(words) != nil || Settings.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
         if Self.isEnd(words) { return stop() }
         if agent.signingIn {
@@ -235,6 +283,7 @@ final class Session {
         pumping = Task {
             while !queue.isEmpty, voice {
                 let step = queue.removeFirst()
+                lately = (step, .now)
                 _ = try? await Task.detached { try await hands.perform(step, on: area, stop: { false }) }.value
                 try? await Task.sleep(for: .milliseconds(40))
             }
@@ -258,9 +307,11 @@ final class Session {
         }
         guard Self.ready else { return needsSetup() }
         if !guessed {
-            if !plain, task == nil || early != nil, let step = Quick.step(text) { return run(step, text) }
+            if !plain, task == nil || early != nil, let step = quick(text) { return run(step, text) }
         }
         task?.cancel()
+        lately = nil
+        wondered = nil
         agent.question?.answer(false)
         turn += 1
         let mine = turn
@@ -313,6 +364,8 @@ final class Session {
                 write(reply, mine, done: true)
                 end()
                 if acted { Sounds.shared.play(.done) }
+                if reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { wondered = .now }
+                if Self.isOver(reply, acted: acted) { restAfterTask() }
             } catch is CancellationError {
                 if mine == turn { end() }
             } catch {
@@ -337,22 +390,41 @@ final class Session {
         }
         try check(mine)
     }
+    /// What ran last without the AI. “Again” and “a little more” go back to it, for a
+    /// while and until something else is asked.
+    private var lately: (step: Step, at: ContinuousClock.Instant)?
+    private func quick(_ words: String) -> Step? {
+        if wondering { return nil }
+        let step = Quick.step(words, after: lately.flatMap { $0.at.duration(to: .now) < .seconds(90) ? $0.step : nil })
+        // “Put it back” can be about anything, unless a window has just moved.
+        if step?.action == .window, step?.text == Windows.Place.back.rawValue, !Windows.justMoved { return nil }
+        return step
+    }
     /// Does one thing at once, without asking the AI.
-    private func run(_ step: Step, _ words: String) {
+    private func run(_ said: Step, _ words: String) {
         halt()
+        var step = said
+        lately = (said, .now)
         touched = false
         turn += 1
         let mine = turn
         Current.turn = mine
         screen = currentScreen() ?? screen
+        // “Click” means where the person points.
+        if [.click, .doubleClick, .rightClick].contains(step.action), step.x == nil {
+            let mouse = NSEvent.mouseLocation, frame = screen.frame
+            step.x = (mouse.x - frame.minX) / frame.width * 1000
+            step.y = (frame.maxY - mouse.y) / frame.height * 1000
+        }
         letGo()
         agent.hint = ""
         agent.name(words)
         agent.phase = .acting
         takeover.start()
+        let ready = step
         task = Task {
             do {
-                _ = try await perform([step], mine)
+                _ = try await perform([ready], mine)
                 // Long enough to be read.
                 try await Task.sleep(for: .milliseconds(350))
                 if mine == turn { end() }
@@ -469,6 +541,7 @@ final class Session {
                 break
             }
             clicked = step.point(in: area) ?? clicked
+            if step.action.acts, step.action != .window { Windows.justMoved = false }
             stepAside(true)
             typing = step.action == .type || step.action == .press
             defer {
@@ -678,6 +751,7 @@ final class Session {
         pointer.leave()
         task = nil
         early = nil
+        asked = ""
         agent.title = ""
         agent.question = nil
         review.close()
@@ -696,9 +770,18 @@ final class Session {
         agent.question?.answer(false)
         end()
     }
+    /// A click on the drop: at work it stops for what you have to say, and while it
+    /// listens it stops listening. A question isn't answered by accident.
+    private func tapped() {
+        if agent.question != nil || agent.signingIn { return }
+        guard task != nil else { return stop() }
+        halt()
+        listen()
+    }
     func stop() {
         if voice { Sounds.shared.play(.end) }
         voice = false
+        resting?.cancel()
         guess?.cancel()
         ears.stop()
         live.close()

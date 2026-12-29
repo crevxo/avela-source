@@ -36,6 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.live.model = saved.string(forKey: "liveModel").flatMap(Live.Model.init) ?? .full
         makeEditMenu()
         if let i = CommandLine.arguments.firstIndex(of: "--try"), CommandLine.arguments.count > i + 1 {
+            if CommandLine.arguments.contains("--drop") { BarWindow.aside = -470 }
             bar.start()
             bar.panel.orderFrontRegardless()
             return Trial(self, session).run(CommandLine.arguments[i + 1])
@@ -46,11 +47,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.start()
         if Session.ready {
             session.warm()
-            bar.open()
+            // After an update it stays in the Dock if it was there before.
+            if !CommandLine.arguments.contains("--tucked") { bar.open() }
             bar.stepBack()
         } else {
             showSetup()
+            // Goes on with what is still missing.
+            if DragHelp.wasGuiding, let next = DragHelp.Need.allCases.first(where: { !$0.given }) { DragHelp.shared.show(next) }
         }
+        Updater.shared.isOut = { [weak self] in self?.bar.flight.isOut ?? false }
+        Updater.shared.free = { [weak self] in
+            guard let self else { return false }
+            return !agent.working && agent.draft.isEmpty && board.cards.isEmpty && !DragHelp.shared.isOpen
+                && ![setup, liveSetup, settings].contains { $0?.isVisible == true }
+        }
+        Updater.shared.start()
     }
     /// A click on the Dock icon: out and listening, or back in.
     func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows: Bool) -> Bool {
@@ -59,8 +70,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         if bar.flight.isOut {
-            session.stop()
             bar.close()
+            session.stop()
         } else {
             // Straight out as the drop, ready to listen.
             session.listen()
@@ -69,7 +80,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.stepBack()
         return false
     }
-    func applicationWillTerminate(_ notification: Notification) { session.close() }
+    func applicationWillTerminate(_ notification: Notification) {
+        session.close()
+        // A good moment for one that is waiting.
+        if Updater.on { Updater.shared.install(opens: false) }
+    }
 
     /// The shortcut starts it, and ends it again, like the stop button.
     private func toggle() {
@@ -144,8 +159,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.bar.focus() }
     }
     @objc private func tuck() {
-        session.stop()
         bar.close()
+        session.stop()
     }
     @objc private func clear() { board.close() }
 
@@ -183,7 +198,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Self.inMenuBar = $0
                 self?.makeMenu()
             },
-            permissions: { [weak self] in self?.showSetup() }
+            permissions: { [weak self] in self?.showSetup() },
+            updates: Updater.on,
+            setUpdates: { Updater.on = $0 },
+            newer: { Updater.shared.ready?.version },
+            update: { Updater.shared.install() }
         )
     }
     private static var inMenuBar: Bool {
@@ -207,7 +226,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
     }
     /// A window of glass in the middle of the screen.
-    private func glassWindow(_ view: some View) -> NSWindow {
+    func glassWindow(_ view: some View, show: Bool = true) -> NSWindow {
         let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
@@ -216,7 +235,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.isReleasedWhenClosed = false
         window.backgroundColor = .clear
         window.isOpaque = false
-        window.contentView = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark))
+        // Or it leaves room for the title bar, and the margin on top is larger.
+        host.safeAreaRegions = []
+        window.contentView = host
+        for button in [NSWindow.ButtonType.miniaturizeButton, .zoomButton] { window.standardWindowButton(button)?.isHidden = true }
         window.appearance = NSAppearance(named: .darkAqua)
         // It has to have its size before it can be put in the middle.
         window.layoutIfNeeded()
@@ -227,6 +250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let closing { NotificationCenter.default.removeObserver(closing) }
             DispatchQueue.main.async { MainActor.assumeIsolated { self?.closed() } }
         }
+        guard show else { return window }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         return window
@@ -234,26 +258,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// The keyboard goes to the next of our windows, or back to the app before.
     private func closed() {
         if settings?.isVisible == false { settings = nil }
+        // It is hidden while the card is there, and comes back after that.
+        if setup?.isVisible == false, !DragHelp.shared.isOpen { setup = nil }
         if let next = [liveSetup, settings, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
         bar.stepBack()
     }
     @objc private func quit() { NSApp.terminate(nil) }
 
+    private func start() {
+        DragHelp.shared.close(back: false)
+        setup?.close()
+        session.warm()
+        bar.open()
+        bar.stepBack()
+    }
     @objc private func showSetup() {
+        if DragHelp.shared.goOn() { return }
         if setup == nil {
-            setup = glassWindow(Setup(shortcut: hotkey?.name ?? "the microphone") { [weak self] in
-                DragHelp.shared.close(back: false)
-                self?.setup?.close()
-                self?.session.warm()
-                self?.bar.open()
-                self?.bar.stepBack()
-            })
+            setup = glassWindow(Setup(shortcut: hotkey?.name ?? "the microphone", visible: { [weak self] in self?.setup?.isVisible == true }) { [weak self] in self?.start() })
         }
         // Out of the way while the card is there, then back to what is still missing.
         DragHelp.shared.began = { [weak self] in self?.setup?.orderOut(nil) }
         DragHelp.shared.done = { [weak self] in
-            NSApp.activate()
-            self?.setup?.makeKeyAndOrderFront(nil)
+            // Nothing is missing any more.
+            if Session.ready { self?.start() ?? () ; return }
+            self?.showSetup()
         }
         NSApp.activate()
         setup?.makeKeyAndOrderFront(nil)

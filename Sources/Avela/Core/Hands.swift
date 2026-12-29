@@ -14,6 +14,8 @@ final class Hands: @unchecked Sendable {
     }
 
     private let source: CGEventSource?
+    /// An app that was opened and wasn't in front yet. Steps run one at a time.
+    private var slow: (pid: pid_t, at: ContinuousClock.Instant)?
 
     init() {
         // A private state keeps keys the person is holding out of our shortcuts.
@@ -62,6 +64,13 @@ final class Hands: @unchecked Sendable {
             try await press(step.text ?? "", stop)
         case .type:
             try await type(step.text ?? "", sure, stop)
+        case .window:
+            // Or it would move the window of the app before.
+            if let slow, slow.at.duration(to: .now) < .seconds(10), Self.front?.processIdentifier != slow.pid {
+                throw Trouble("The app that was opened isn't in front yet, so no window was moved. Look again first.")
+            }
+            slow = nil
+            return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full)
         case .open, .wait, .password, .note, .sketch, .arrow, .clear:
             break
         }
@@ -346,12 +355,18 @@ final class Hands: @unchecked Sendable {
 
     private static var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
+    /// Waits until it is in front, but not forever.
+    private func front(_ app: NSRunningApplication, _ stop: () -> Bool) async throws {
+        slow = (app.processIdentifier, .now)
+        for _ in 0..<100 where Self.front?.processIdentifier != app.processIdentifier { try await pause(0.03, stop) }
+        slow = Self.front?.processIdentifier == app.processIdentifier ? nil : (app.processIdentifier, .now)
+    }
     private func open(_ text: String, _ stop: () -> Bool) async throws -> String? {
         let setup = NSWorkspace.OpenConfiguration()
         setup.activates = true
         if text.contains("/") || text.contains(":") {
             guard let url = Steps.web(text) else { throw Trouble("Only apps and https addresses can be opened.") }
-            _ = try await NSWorkspace.shared.open(url, configuration: setup)
+            try await front(NSWorkspace.shared.open(url, configuration: setup), stop)
             return "Opened \(url.host() ?? "the page") in the browser."
         }
         let apps = Self.apps()
@@ -375,7 +390,7 @@ final class Hands: @unchecked Sendable {
         try check(stop)
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: setup)
         // Keys sent before it's in front would go to the app that was there.
-        for _ in 0..<100 where Self.front?.processIdentifier != app.processIdentifier { try await pause(0.03, stop) }
+        try await front(app, stop)
         let title = url.deletingPathExtension().lastPathComponent
         return Self.front?.processIdentifier == app.processIdentifier
             ? "\(title) is in front." : "\(title) was opened but isn't in front yet."

@@ -4,6 +4,11 @@ import SwiftUI
 /// What the app is doing, as the bar shows it.
 @MainActor @Observable
 final class Agent {
+    init() {}
+    /// A copy that stays as it is while the other goes on.
+    init(like other: Agent) {
+        (phase, title, signingIn, question) = (other.phase, other.title, other.signingIn, other.question)
+    }
     enum Phase { case idle, connecting, listening, thinking, acting, paused }
 
     var phase = Phase.idle
@@ -32,6 +37,15 @@ final class Agent {
     @ObservationIgnored var submit: (String) -> Void = { _ in }
     @ObservationIgnored var listen: () -> Void = {}
     @ObservationIgnored var stop: () -> Void = {}
+    /// A click on the drop.
+    @ObservationIgnored var tap: () -> Void = {}
+    var tapLabel: String {
+        switch phase {
+        case .thinking, .acting: "Interrupt and talk"
+        case .paused: "Waiting for you"
+        default: "Stop listening"
+        }
+    }
 
     var working: Bool { phase != .idle }
     var label: String {

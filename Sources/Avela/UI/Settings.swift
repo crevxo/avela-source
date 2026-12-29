@@ -18,28 +18,36 @@ struct Settings: View {
         var menuBar = false
         var setMenuBar: (Bool) -> Void = { _ in }
         var permissions: () -> Void = {}
+        var updates = true
+        var setUpdates: (Bool) -> Void = { _ in }
+        /// The version that is ready to be put in place.
+        var newer: () -> String? = { nil }
+        var update: () -> Void = {}
     }
     let desk: Desk
     @State private var models: [(id: String, name: String)] = []
     @State private var model = ""
     @State private var fast = true
     @State private var speed = Hands.Speed.chosen
+    @State private var rest = Session.Rest.chosen
     @State private var live = ""
     @State private var money = ""
     @State private var sounds = Sounds.shared.on
     @State private var login = false
     @State private var menuBar = false
+    @State private var updates = true
+    @State private var newer: String?
     private let look = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 14)
+            Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 12)
             row("Model") {
                 if models.isEmpty {
                     Text("Not connected yet").foregroundStyle(.white.opacity(0.75))
                 } else {
                     Picker("Model", selection: Binding { model } set: { model = $0; desk.pickModel($0) }) {
-                        ForEach(models, id: \.id) { Text($0.name).tag($0.id) }
+                        ForEach(models, id: \.id) { Text($0.id == Mind.recommended ? "\($0.name) (Recommended)" : $0.name).tag($0.id) }
                     }
                 }
             }
@@ -51,6 +59,11 @@ struct Settings: View {
                     ForEach(Hands.Speed.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
+            }
+            row("Stop listening", "Saves usage") {
+                Picker("Stop listening", selection: Binding { rest } set: { rest = $0; Session.Rest.chosen = $0 }) {
+                    ForEach(Session.Rest.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
             }
             Divider().padding(.vertical, 8)
             row("Live", live.isEmpty ? "Reacts while you’re still talking" : money) {
@@ -65,24 +78,32 @@ struct Settings: View {
             row("Sounds") { Toggle("Sounds", isOn: Binding { sounds } set: { sounds = $0; Sounds.shared.on = $0 }) }
             row("Open at login") { Toggle("Open at login", isOn: Binding { login } set: { login = desk.setLogin($0) }) }
             row("Show in menu bar") { Toggle("Show in menu bar", isOn: Binding { menuBar } set: { menuBar = $0; desk.setMenuBar($0) }) }
+            row("Update by itself", newer.map { "Version \($0) is ready" } ?? "Version \(Updater.version)") {
+                if newer != nil { Button("Update now", action: desk.update).buttonStyle(.bordered) }
+                Toggle("Update by itself", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
+            }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
         }
+        // The last row is taller than what is in it.
+        .padding(.bottom, -7)
         .labelsHidden()
         .toggleStyle(SwitchToggleStyle(tint: Mark.hue))
         .font(.system(size: 13))
         .foregroundStyle(.white)
-        .padding(26)
-        .frame(width: 440)
+        .windowMargins()
         .onAppear {
-            (fast, login, menuBar) = (desk.fast, desk.login, desk.menuBar)
+            (fast, login, menuBar, updates) = (desk.fast, desk.login, desk.menuBar, desk.updates)
             refresh()
         }
         .onReceive(look) { _ in refresh() }
     }
     private func refresh() {
-        models = desk.models()
+        // The recommended one comes first. The others keep their order.
+        let all = desk.models()
+        models = all.filter { $0.id == Mind.recommended } + all.filter { $0.id != Mind.recommended }
         model = desk.model() ?? ""
         live = desk.live()
+        newer = desk.newer()
         money = String(format: "$%.2f of $%.0f used", Budget.spent, Budget.limit)
     }
     private func row(_ title: String, _ detail: String? = nil, @ViewBuilder _ control: () -> some View) -> some View {
@@ -115,4 +136,10 @@ struct Settings: View {
         return ["settings", "your settings", "avela settings", "avela's settings", "the avela settings", "your preferences", "avela preferences"].contains(said)
             && (said != "settings" || Session.bare(words) == "settings")
     }
+}
+
+extension View {
+    /// All windows have the same width, and the same margin on every side. They are
+    /// as tall as what is in them.
+    func windowMargins() -> some View { padding(32).frame(width: 456).fixedSize() }
 }

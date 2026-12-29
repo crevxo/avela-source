@@ -6,12 +6,13 @@ import SwiftUI
 struct Presence: View {
     let phase: Agent.Phase
     let level: () -> Double
+    var rate = 60
     /// From 0 to 1: how much it holds still as an even circle.
     var calm = 0.0
     static let size: CGFloat = 46
 
     var body: some View {
-        Light(phase: phase, level: level, calm: calm)
+        Light(phase: phase, level: level, calm: calm, rate: rate)
             // Room for the drop to swell and for its soft shadow.
             .frame(width: Self.size * 1.5, height: Self.size * 1.5)
             .padding(-Self.size * 0.25)
@@ -23,6 +24,7 @@ private struct Light: NSViewRepresentable {
     let phase: Agent.Phase
     let level: () -> Double
     let calm: Double
+    let rate: Int
 
     func makeCoordinator() -> Renderer? { Renderer.make() }
     func makeNSView(context: Context) -> MTKView {
@@ -31,7 +33,7 @@ private struct Light: NSViewRepresentable {
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
         view.layer?.isOpaque = false
-        view.preferredFramesPerSecond = 60
+        view.preferredFramesPerSecond = rate
         return view
     }
     func updateNSView(_ view: MTKView, context: Context) {
@@ -62,10 +64,15 @@ final class Renderer: NSObject, MTKViewDelegate {
     private static let round: Float = -0.35
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
-    private var values = Values(), goal = Values()
+    private var values = Renderer.latest, goal = Values()
+    /// The next one starts where the last one was, so that one drop can take over
+    /// from another without a jump.
+    private static var latest = Values()
     private var pace: Float = 1, goalPace: Float = 1
     private var listening = false
     private var last = CACurrentMediaTime()
+    /// One clock for all of them, so that two drops always have the same waves.
+    private static var clock: (time: Float, at: Double) = (0, CACurrentMediaTime())
 
     private static let shared: (MTLDevice, MTLRenderPipelineState)? = {
         guard let device = MTLCreateSystemDefaultDevice(),
@@ -127,7 +134,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         values.sway += (goal.sway - values.sway) * ease
         values.swell += (goal.swell - values.swell) * (1 - exp(-step * 16))
         pace += (goalPace - pace) * ease
-        values.time += step * pace
+        Self.clock = (Self.clock.time + Float(min(now - Self.clock.at, 0.1)) * pace, now)
+        values.time = Self.clock.time
+        Self.latest = values
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(),
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)

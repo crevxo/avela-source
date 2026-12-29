@@ -1,199 +1,156 @@
-"""Render Avela's dry interface sounds. Run with Python 3, no dependencies."""
+"""Avela interface cues. Run python3 make_sounds.py OUTPUT_DIRECTORY."""
 from array import array
-import cmath
-from math import cos, exp, log10, sin, sqrt, tanh, tau
+from functools import partial
+from math import cos, exp, sin, sqrt, tau
 from pathlib import Path
-from random import Random
 import sys
 import wave
 
-HERE = Path(__file__).resolve().parent
 RATE = 48000
-D, E, FS, A, B = (440 * 2 ** (n / 12) for n in (-7, -5, -3, 0, 2))
-LENGTHS = dict(start=308, end=257, heard=104, done=369,
-               ask=407, trouble=228, note=71, close=88)
-
-# Relative frequency, amplitude, decay (relative to body), phase in turns.
-# A near-unison pair sustains the body. The lip and rim die off sooner.
-MODES = (
-    (1.000, 1.00, 0.76, 0.00),
-    (1.006, 0.21, 0.71, 0.08),
-    (2.010, 0.38, 0.65, 0.19),
-    (2.670, 0.21, 0.52, 0.32),
-    (2.698, 0.08, 0.47, 0.26),
-    (3.008, 0.19, 1.11, 0.56),
-    (3.029, 0.08, 0.96, 0.49),
-    (4.213, 0.15, 0.37, 0.10),
-    (5.437, 0.14, 0.56, 0.33),
-    (7.341, 0.09, 0.21, 0.66),
-)
+# Duration in ms, peak in dBFS and stereo side level relative to mid in dB.
+CUES = {
+    'start':   (694,  -9.08, -32),
+    'end':     (742,  -9.08, -36),
+    'heard':   (272, -16.00, -35),
+    'done':    (478, -11.00, -33),
+    'ask':     (514, -10.50, -32),
+    'trouble': (437, -11.50, -35),
+    'note':    (225, -16.75, -33),
+    'close':   (301, -17.00, -36),
+}
 
 
 def frames(ms):
-    return round(RATE * ms / 1000)
+    return round(ms * RATE / 1000)
 
 
-def ramp(t):
-    """Half-cosine from silence to unity."""
-    return 0.5 - 0.5 * cos(tau * 0.5 * min(1., max(0., t)))
+def hz(note):
+    return 440 * 2 ** ((note - 69) / 12)
 
 
-def bandpass(data, hz, q):
-    """Constant peak gain biquad for the air at the point of contact."""
-    w = tau * hz / RATE
-    alpha = sin(w) / (2 * q)
-    gain = alpha / (1 + alpha)
-    a, b = 2 * cos(w) / (1 + alpha), (alpha - 1) / (1 + alpha)
-    x1 = x2 = y1 = y2 = 0.
-    for x in data:
-        y = gain * (x - x2) + a * y1 + b * y2
-        yield y
-        x1, x2, y1, y2 = x, x1, y, y1
+def ease(x):
+    return .5 - .5 * cos(.5 * tau * min(1, max(0, x)))
 
 
-class Drop:
-    def __init__(self, ms, seed):
-        self.data = [0.] * frames(ms)
-        self.rng = Random(seed)
+def drop(data, at, gain, notes, attack, hold, decay, rim, shine, phase=0):
+    """One continuously pitched body. Each (ms, MIDI pitch) is local to it.
 
-    def ring(self, at, pitch, level, attack, decay, bend, settle, glass=1.):
-        """Times in ms. Bend is the initial pitch offset in semitones."""
-        start = frames(at)
-        for j, (ratio, weight, life, phase) in enumerate(MODES):
-            f = pitch * ratio * 2 ** (self.rng.uniform(-2.0, 2.0) / 1200)
-            # Shorter strikes in the upper modes. Keep the top octave soft.
-            gain = level * weight / (1 + (f / 3200) ** 4)
-            if j >= 2:
-                gain *= glass
-            rise = max(2.5, attack * (1 if j < 2 else 0.72))
-            fall = decay * life
-            # The rigid rim bends less than the fluid core.
-            offset = (2 ** (bend / 12) - 1) * (1 if j < 3 else .20)
-            stop = min(len(self.data), start + frames(rise + 11 * fall))
-            for i in range(start, stop):
-                t = (i - start) * 1000 / RATE
-                amp = gain * ramp(t / rise) * exp(-t / fall)
-                # Integral of a frequency approaching f exponentially.
-                time = t + offset * settle * (1 - exp(-t / settle))
-                self.data[i] += amp * sin(tau * (f * time / 1000 + phase))
+    The lip opens independently of the body, then damps faster. A very
+    light, stiff flexural mode floats above both. All times are in ms.
+    """
+    first = frames(at)
+    knots = [(frames(t), hz(note)) for t, note in notes]
+    knots.append((len(data), knots[-1][1]))
+    body = phase
+    edge = phase * rim + .18
+    glass = 0
+    j = 0
+    for i in range(len(data) - first):
+        if i >= knots[j+1][0]:
+            j += 1
+        a, lo = knots[j]
+        b, hi = knots[j+1]
+        f = lo + (hi-lo) * ease((i-a) / (b-a))
+        t = i * 1000 / RATE
+        age = max(0., t - attack - hold)
+        level = gain * ease(t / attack) * (.85 * exp(-age/decay)
+                                          + .15 * exp(-age/(2.38*decay)))
+        # The two surfaces part by a few cents, then come back into tune.
+        body += tau * f / RATE
+        edge += tau * f * rim * (1 + .012 * exp(-t/27)) / RATE
+        glass += tau * (f * .35 + knots[-1][1] * 2.37) / RATE
+        lip = shine * ease(t / (attack * .7 + 3)) * exp(-age/(2.7*decay))
+        data[first+i] += level * (sin(body) + lip * sin(edge)
+                                  + .033 * exp(-t/59) * sin(glass))
 
-    def touch(self, at, hz, level, decay, attack=2.7, q=1.2):
-        """A dry, band-limited puff. Level is its RMS before enveloping."""
-        start = frames(at)
-        size = min(len(self.data) - start, frames(attack + 11 * decay))
-        white = (self.rng.uniform(-1, 1) for _ in range(size))
-        noise = list(bandpass(bandpass(white, hz, q), hz * .89, 1.1))
-        scale = level / sqrt(sum(x*x for x in noise) / size)
-        for i, x in enumerate(noise):
-            t = i * 1000 / RATE
-            self.data[start+i] += scale * x * ramp(t / attack) * exp(-t / decay)
 
-    def pcm(self, peak_db):
-        n = len(self.data)
-        fade = min(frames(26), n // 4)
-        win = [ramp(i / frames(2.8)) * ramp((n-1-i) / fade) for i in range(n)]
-        signal = [tanh(.42 * x) for x in self.data]
-        dc = sum(x*w for x, w in zip(signal, win)) / sum(win)
-        signal = [(x-dc)*w for x, w in zip(signal, win)]
-        scale = 32768 * 10 ** (peak_db / 20) / max(map(abs, signal))
-        result = array('h', (round(x * scale) for x in signal))
-        # Cancel the integer rounding residue with spaced single-LSB changes.
-        residue = sum(result)
-        for k in range(abs(residue)):
-            i = n//4 + k * (n//2) // abs(residue)
-            result[i] -= 1 if residue > 0 else -1
-        return result
+def score(name, x):
+    bead = partial(drop, x)
+
+    # at, level, pitch path, attack, hold, decay, lip ratio, lip level, phase
+    if name == 'start':
+        bead(4, 1.12, [(0, 58), (15, 60.5), (54, 61.6), (100, 63)], 11, 18, 27, 2, .038)
+        bead(55, .80, [(0, 63.5), (34, 65.16), (73, 65)], 13, 4, 67, 1.5, .58, 1.95)
+    elif name == 'end':
+        bead(3, 1, [(0, 63), (74, 58), (104, 57.94), (140, 58)], 89, 23, 58, 2, 0)
+        bead(50, .84, [(0, 70.5), (25, 70)], 10, 44, 43, 2, .042, 0.05)
+    elif name == 'heard':
+        bead(3, 1, [(0, 58.4), (30, 60.45), (52, 60)], 13, 7, 37, 1.5, .40)
+    elif name == 'done':
+        bead(3, .74, [(0, 64.4), (23, 65)], 14, 6, 36, 1.5, .28)
+        bead(88, 1, [(0, 60.5), (34, 60), (83, 60.08)], 21, 13, 56, 2, .46)
+    elif name == 'ask':
+        bead(4, .76, [(0, 61), (47, 60)], 21, 4, 43, 2, .31)
+        bead(121, 1, [(0, 63), (68, 67.3), (106, 67)], 36, 14, 53, 1.5, .38)
+    elif name == 'trouble':
+        bead(4, 1, [(0, 59), (57, 57)], 18, 10, 33, 2, .57)
+        bead(77, .86, [(0, 56), (66, 53.3), (112, 53)], 14, 10, 50, 2, .57)
+    elif name == 'note':
+        bead(3, 1, [(0, 66), (21, 65)], 8, 4, 30, 1.5, .64)
+    elif name == 'close':
+        bead(4, 1, [(0, 62), (55, 55), (71, 54.8)], 36, 4, 33, 2, .32)
+
+
+def room(dry, width):
+    """Small stereo return from four recirculating delay lines."""
+    n = len(dry)
+    # Negative indices read the untouched, zero-filled ends during startup.
+    a, b, c, d = ([0.] * n for _ in range(4))
+    mid, side = [], []
+    feedback = .822 / 2  # divide by two to normalize the Hadamard matrix
+    for i, v in enumerate(dry):
+        p, q, r, s = a[i-659], b[i-953], c[i-1531], d[i-1907]
+        # Orthogonal scattering, with loss at each reflection.
+        a[i] = v + feedback * (p+q+r+s)
+        b[i] = v + feedback * (p-q+r-s)
+        c[i] = v + feedback * (p+q-r-s)
+        d[i] = v + feedback * (p-q-r+s)
+        mid.append(v + .016 * (p+q+r+s))
+        side.append(p-q+r-s)
+    scale = 10**(width/20) * sqrt(sum(x*x for x in mid)/sum(x*x for x in side))
+    left = [x + y*scale for x, y in zip(mid, side)]
+    right = [x - y*scale for x, y in zip(mid, side)]
+    return left, right
 
 
 def render(name):
-    s = Drop(LENGTHS[name], name)
-    # Ring arguments: onset, pitch, level, rise, decay, bend, settling time, glass.
-    if name == 'start':
-        s.touch(0, 1760, .28, 12)
-        s.ring(0, D, .76, 4, 34, -1.6, 8, .94)
-        s.touch(12, 1180, .25, 47, 27, 4)
-        s.ring(14, A, .87, 42, 76, -1.3, 28, .56)
-        s.ring(9, D*4, .25, 8, 78, -1.18, 9, .37)
-    elif name == 'end':
-        s.touch(0, 1710, .27, 12)
-        s.ring(0, A, .79, 6, 31, 1.35, 12, .9)
-        s.touch(12, 880, .20, 42, 24, 4)
-        s.ring(16, D, .87, 38, 64, 1.7, 28, .55)
-        s.ring(6, A*2, .25, 11, 63, .88, 11, .35)
-    elif name == 'heard':
-        s.touch(0, 1260, .21, 10)
-        s.ring(0, E, 1, 4.4, 23, -1.5, 7, .93)
-    elif name == 'done':
-        s.touch(0, 1890, .29, 11)
-        s.ring(0, FS, .82, 5, 36, -.81, 9, .91)
-        s.ring(2, 2*FS, .32, 13, 73, -.17, 11, .6)
-        s.touch(87, 1600, .17, 19, 8)
-        s.ring(89, D, .58, 14, 52, -.7, 10, .86)
-        s.ring(92, 2*D, .39, 24, 80, -.21, 13, .46)
-    elif name == 'ask':
-        s.touch(0, 1450, .29, 13)
-        s.ring(0, B, .72, 7, 54, -.53, 16, .84)
-        s.touch(91, 1340, .28, 54, 31, 5)
-        s.ring(113, E, .38, 14, 67, -.55, 17, .52)
-        s.ring(118, 2*E, .69, 38, 78, -1.65, 55, .51)
-    elif name == 'trouble':
-        s.touch(0, 710, .34, 25, 5)
-        s.ring(0, D, .82, 8, 57, 2.3, 36, .34)
-        s.touch(48, 570, .17, 25, 16)
-    elif name == 'note':
-        s.touch(0, 2260, .28, 5)
-        s.touch(5, 1870, .19, 16, 6, 3)
-        s.ring(0, 2*D, .68, 2.8, 14, -.42, 6, 1.16)
-        s.ring(0, 3*A, .2, 3.8, 19, .28, 7, .43)
-    elif name == 'close':
-        s.touch(0, 1310, .25, 14, 12)
-        s.ring(4, A, .82, 12, 15, 4, 13, .78)
-    return s.pcm(-9 if name == 'ask' else -12)
-
-
-def save(path, pcm):
-    if sys.byteorder == 'big':
+    duration, peak, width = CUES[name]
+    dry = [0.] * frames(duration)
+    score(name, dry)
+    channels = room(dry, width)
+    n = len(dry)
+    fade = frames(duration * .36)
+    window = [ease(i/frames(3)) * ease((n-1-i)/fade) for i in range(n)]
+    weight = sum(window)
+    for ch in channels:
+        dc = sum(v*w for v, w in zip(ch, window)) / weight
+        ch[:] = [(v-dc)*w for v, w in zip(ch, window)]
+    gain = 32768 * 10**(peak/20) / max(max(map(abs,ch)) for ch in channels)
+    pcm = array('h', [0]) * (n*2)
+    for index, ch in enumerate(channels):
+        samples = array('h', (round(gain*v) for v in ch))
+        # Undo integer rounding bias at evenly spaced interior samples.
+        residue = sum(samples)
+        for k in range(abs(residue)):
+            samples[n//5 + k*(n//2)//abs(residue)] -= 1 if residue > 0 else -1
+        assert samples[0] == samples[-1] == sum(samples) == 0
+        assert max(map(abs,samples)) <= 32768 * 10**(-9/20)
+        pcm[index::2] = samples
+    if sys.byteorder != 'little':
         pcm.byteswap()
-    with wave.open(str(path), 'wb') as out:
-        out.setparams((1, 2, RATE, len(pcm), 'NONE', 'not compressed'))
-        out.writeframes(pcm.tobytes())
+    return pcm.tobytes()
 
 
-def fft(x):
-    """Radix-2 FFT on a zero-padded whole cue."""
-    if len(x) == 1:
-        return x
-    even, odd = fft(x[::2]), fft(x[1::2])
-    step = -1j * tau / len(x)
-    branch = [v * cmath.exp(step*k) for k, v in enumerate(odd)]
-    return ([a+b for a,b in zip(even, branch)] +
-            [a-b for a,b in zip(even, branch)])
-
-
-def measure(path):
-    with wave.open(str(path), 'rb') as src:
-        assert (src.getnchannels(), src.getsampwidth(), src.getframerate()) == (1, 2, RATE)
-        data = array('h', src.readframes(src.getnframes()))
-    if sys.byteorder == 'big':
-        data.byteswap()
-    assert data[0] == data[-1] == sum(data) == 0
-    n = len(data)
-    peak = max(map(abs, data))
-    rms = sqrt(sum(x*x for x in data) / n)
-    size = 1 << (n - 1).bit_length()
-    mag = [abs(v) for v in fft(list(data) + [0.] * (size-n))[:size//2+1]]
-    freqs = [k * RATE / size for k in range(len(mag))]
-    centroid = sum(f*m for f,m in zip(freqs, mag)) / sum(mag)
-    power = sum(m*m for m in mag)
-    band = sum(m*m for f,m in zip(freqs, mag) if 250 <= f <= 5000)
-    print(f'{path.name:12} {n*1000/RATE:3.0f} ms  {20*log10(peak/32768):6.2f}  '
-          f'{20*log10(rms/32768):6.2f}  {centroid:5.0f} Hz  '
-          f'{100*band/power:6.2f}%  {data[0]} / {data[-1]}  sum={sum(data)}')
+def main(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in CUES:
+        pcm = render(name)
+        with wave.open(str(directory / (name + '.wav')), 'wb') as out:
+            out.setparams((2, 2, RATE, len(pcm)//4, 'NONE', 'not compressed'))
+            out.writeframes(pcm)
 
 
 if __name__ == '__main__':
-    print('File          Length    Peak     RMS  Centroid    Band  Edges   DC')
-    for cue in LENGTHS:
-        target = HERE / (cue + '.wav')
-        save(target, render(cue))
-        measure(target)
+    if len(sys.argv) != 2:
+        sys.exit('Usage: python3 make_sounds.py OUTPUT_DIRECTORY')
+    main(Path(sys.argv[1]))

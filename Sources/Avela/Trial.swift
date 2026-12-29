@@ -14,9 +14,32 @@ final class Trial: NSObject {
         Task { @MainActor in
             if text == "scan" { return await scan() }
             if text == "drag" {
-                // Shows the card beside System Settings, for a picture of it.
-                DragHelp.shared.show(.hands, always: true)
-                try? await Task.sleep(for: .seconds(12))
+                // Goes through the whole guide beside System Settings with permissions
+                // that are made up. Nothing is asked for or allowed.
+                setlinebuf(stdout)
+                let start = Date(), first: DragHelp.Need = CommandLine.arguments.contains("screen") ? .screen : .hands
+                func after(_ seconds: Double) -> Bool { Date().timeIntervalSince(start) > seconds }
+                func say(_ words: String) { print(String(format: "%5.2fs", Date().timeIntervalSince(start)), words) }
+                var over = false
+                DragHelp.shared.world = .init(
+                    given: { $0 == .hands && after(4) },
+                    fresh: { $0 == .hands ? after(4) : after(9) },
+                    ask: { say("asks for \($0)") }, reopen: { say("reopens"); over = true }, said: say
+                )
+                DragHelp.shared.done = { say("card is gone"); over = true }
+                DragHelp.shared.show(first)
+                while !over, !after(28) { try? await Task.sleep(for: .milliseconds(50)) }
+                return NSApp.terminate(nil)
+            }
+            // --try window left split back --pid N: only the windows of that app.
+            if text == "window", let i = CommandLine.arguments.firstIndex(of: "--pid"), let pid = pid_t(CommandLine.arguments[i + 1]) {
+                for word in CommandLine.arguments {
+                    guard let place = Windows.Place(rawValue: word) else { continue }
+                    let start = Date()
+                    do { print(word, try await Windows.arrange(place, of: pid) ?? "ok", String(format: "%.0f ms", Date().timeIntervalSince(start) * 1000)) } catch { print(word, error.localizedDescription) }
+                    fflush(stdout)
+                    try? await Task.sleep(for: .milliseconds(900))
+                }
                 return NSApp.terminate(nil)
             }
             if text == "flight" { return await flight() }
@@ -26,6 +49,9 @@ final class Trial: NSObject {
         }
     }
     private func ask(_ text: String) async {
+        // --model: another one than the person chose, for this run only.
+        if let i = CommandLine.arguments.firstIndex(of: "--model"), CommandLine.arguments.count > i + 1 { session.mind.model = CommandLine.arguments[i + 1] }
+        session.mind.fast = true
         do { try await session.mind.warm() } catch { return print("warm:", error.localizedDescription) }
         let start = Date()
         func at() -> String { String(format: "%5.2fs", Date().timeIntervalSince(start)) }
@@ -146,7 +172,7 @@ final class Trial: NSObject {
         let back = FloatingPanel(size: CGSize(width: 460, height: screen.frame.height))
         back.level = .floating
         back.backgroundColor = NSColor(white: 0.13, alpha: 1)
-        back.setFrameOrigin(CGPoint(x: screen.frame.midX - 230, y: screen.frame.minY))
+        back.setFrameOrigin(CGPoint(x: screen.frame.midX - 230 + BarWindow.aside, y: screen.frame.minY))
         back.orderFrontRegardless()
         host.bar.panel.orderOut(nil)
         // With an icon of its own in the Dock.
@@ -155,9 +181,13 @@ final class Trial: NSObject {
         print("slot:", Flight.slot(on: screen))
         fflush(stdout)
         try? await Task.sleep(for: .milliseconds(1500))
-        host.bar.open(at: CGPoint(x: screen.frame.midX, y: screen.frame.midY))
-        try? await Task.sleep(for: .milliseconds(1100))
+        let asDrop = CommandLine.arguments.contains("--drop")
+        // Only looks as if it listens.
+        if asDrop { host.agent.phase = .listening }
+        host.bar.open(asDrop: asDrop, at: CGPoint(x: screen.frame.midX, y: screen.frame.midY))
+        try? await Task.sleep(for: .milliseconds(1500))
         host.bar.close()
+        host.agent.phase = .idle
         try? await Task.sleep(for: .milliseconds(1500))
         NSApp.terminate(nil)
     }
