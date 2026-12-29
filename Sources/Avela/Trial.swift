@@ -61,6 +61,9 @@ final class Trial: NSObject {
                 return NSApp.terminate(nil)
             }
             if text == "flight" { return await flight() }
+            // Says something while the chosen AI works, and shows what it does with it. It
+            // works in a window of our own, and nothing is really clicked or typed.
+            if text == "aside" { await aside(); return NSApp.terminate(nil) }
             // Cuts off answers of the real Claude Code and asks again. It uses a little of the plan.
             if text == "cut" { await cut(); return NSApp.terminate(nil) }
             // What is said while it works, with an AI that only pretends. Nothing is clicked or sent.
@@ -68,6 +71,36 @@ final class Trial: NSObject {
             if text == "hands" { await hands() } else { await ask(text) }
             session.close()
             NSApp.terminate(nil)
+        }
+    }
+    private func aside() async {
+        setlinebuf(stdout)
+        guard Session.ready else { return print("needs the permissions") }
+        session.use(.claudeCode, keep: false)
+        let cases = [
+            ("belongs", "Write a note with id party that lists: cake, music, lights. One item for each call, sending the note again each time.", "also add balloons"),
+            ("corrects", "Write a note with id trip for a trip on Thursday: day, then hotel, then food. One line for each call, sending the note again each time.", "make it Friday"),
+            ("is its own", "Write a note with id fruit that lists: apple, pear, plum. One item for each call, sending the note again each time.", "then write a note with id todo that says call the dentist"),
+            ("not for it", "Write a note with id birds that lists: owl, crow, robin. One item for each call, sending the note again each time.", "yeah mom I'm coming down in five minutes"),
+        ]
+        let only = CommandLine.arguments.firstIndex(of: "--case").flatMap { Int(CommandLine.arguments[$0 + 1]) }
+        for (i, (name, task, aside)) in cases.enumerated() where only == nil || only == i {
+            host.board.close()
+            let start = Date()
+            func at() -> String { String(format: "  %.1f s", Date().timeIntervalSince(start)) }
+            print(name, "-", aside)
+            var said = false
+            session.trace = { steps, _ in print(at(), steps.map { "\($0.action) \($0.id ?? "") \(($0.text ?? "").replacing("\n", with: " / "))" }) }
+            session.pretend(said: task)
+            var quiet = Date()
+            while Date().timeIntervalSince(start) < 45, Date().timeIntervalSince(quiet) < 1.2 {
+                if !host.board.cards.isEmpty, !said { said = true; print(at(), "said"); session.pretend(said: aside) }
+                if host.agent.phase != .listening || !said { quiet = Date() }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            for (id, card) in host.board.cards.sorted(by: { $0.key < $1.key }) { if case .note(let text, _, _, _) = card.drawing.kind { print("  =", id, text.replacing("\n", with: " / ")) } }
+            print("  left:", session.next.map(\.words))
+            session.stop()
         }
     }
     private func cut() async {
@@ -115,7 +148,7 @@ final class Trial: NSObject {
                 if words == "ESC" { session.stop() } else { session.pretend(said: words) }
             }
             try? await Task.sleep(for: .seconds(2.6))
-            print(ai.began == began && ai.ended == ended ? "ok  " : "BAD ", name, ai.began, ai.ended, "left:", session.next, "\(host.agent.phase)")
+            print(ai.began == began && ai.ended == ended ? "ok  " : "BAD ", name, ai.began, ai.ended, "left:", session.next.map(\.words), "\(host.agent.phase)")
             session.stop()
             host.board.close()
         }

@@ -35,6 +35,7 @@ enum Steps {
                 click, double_click, right_click: at x,y. drag: from x,y to tx,ty. scroll: by dy, at x,y if given. \
                 press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. \
                 chats: finds the person's Claude Code chats by the words in text, or lists the newest without text. chat: reads the one with that id, or only what has the words in text. copy: puts one message, such as c1-4, on the clipboard word for word, or the part from the first words in text to the last words in until. reply: waits for Claude's answer in that chat and gives it to you. picture: shows the person the pictures of one message, such as c1-4. open_chat: shows the chat with that id in the Claude app, or with id new an empty one that has text in its field. type: text into the focused field. wait: one second. \
+                include: you take what the person said meanwhile, with the id it came with, such as s1, into this task. \
                 password: the user signs in themselves, and it returns when they have. \
                 note: short text on the screen, top left at x,y. sketch: a line drawing in x,y,w,h. \
                 arrow: from x,y to tx,ty. clear: takes away the drawing with that id, or all of them without one.
@@ -74,7 +75,7 @@ enum Steps {
         ] as [String: Any],
         "id": [
             "type": "string", "pattern": "^[A-Za-z0-9_-]{1,40}$",
-            "description": "A short name for a note, sketch or arrow. Using it again updates that one in place. For chat, copy and reply: the id from chats, such as c1, or c1-4 for one message, or new for open_chat and reply.",
+            "description": "A short name for a note, sketch or arrow. Using it again updates that one in place. For include: such as s1. For chat, copy and reply: the id from chats, such as c1, or c1-4 for one message, or new for open_chat and reply.",
         ],
         "background": color("Behind a note's text"),
         "color": color("A note's text, or an arrow"),
@@ -191,6 +192,9 @@ enum Steps {
             step.text = place
         case .wait, .password, .screen:
             break
+        case .include:
+            guard let id = try fields.string("id")?.lowercased(), id.wholeMatch(of: #/s[0-9]{1,5}/#) != nil else { throw fields.trouble("needs the id that what they said came with, such as s1.") }
+            step.id = id
         case .chats:
             step.text = try fields.string("text").map { String($0.prefix(200)) }
         case .openChat:
@@ -357,6 +361,11 @@ enum Steps {
         Tell requests from commentary, praise and conversation with others. When nothing is meant for you, answer with an \
         empty message. A correction changes the work at hand: keep everything the person didn't change, and drop what is out \
         of date.
+
+        The person can go on talking while you work. What they say comes with the result of a step, with an id such as s1. When \
+        it corrects this task or adds to it, take it in from there: put include with that id first in your next call, and do the \
+        whole task the way they want it now. Also use include for words that weren't meant for you, and then ignore them. When it is a task of its own, leave it alone, without include. It is \
+        given to you once this one is done. Never leave this task because of it.
 
         Given exact moves, do just those, in order. Asked to take over, go on toward the goal until it is done, blocked or \
         redirected. "Faster" changes the pace and doesn't start over. Asked for ideas, show them beside the subject and wait \

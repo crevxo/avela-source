@@ -49,8 +49,13 @@ final class Session {
     private var clicked: CGPoint?
     /// The person's last words, until they have been used as a go-ahead.
     private var asked = ""
-    /// What was said while it worked. It comes after that, in this order.
-    private(set) var next: [String] = []
+    /// What was said while it worked. The AI gets to see it and takes in what belongs to
+    /// its task. Everything else comes after that, in this order.
+    struct Said { let id: Int, words: String; var told = false }
+    private(set) var next: [Said] = []
+    private var saids = 0
+    /// The person said something the AI doesn't know of yet.
+    private var hasNews: Bool { next.contains { !$0.told } }
     /// When Avela last asked them something. Short words are the answer to that.
     private var wondered: ContinuousClock.Instant?
     private var wondering: Bool { wondered.map { $0.duration(to: .now) < .seconds(90) } ?? false }
@@ -299,11 +304,12 @@ final class Session {
             case nil: question.answer(false)
             }
         } else if waits(words) {
-            next.append(words)
+            saids += 1
+            next.append(Said(id: saids, words: words))
             // The other half of one sentence is nothing to talk about.
             if goesOn { return }
             Sounds.shared.play(.heard)
-            return say(next.count == 1 ? "I’ll do that next" : "I’ll do that after the others")
+            return say("Got it")
         }
         ask(words)
     }
@@ -321,7 +327,15 @@ final class Session {
     /// Takes the next one, once the one before is over.
     private func goOn() {
         guard task == nil, !next.isEmpty else { return }
-        ask(next.removeFirst())
+        let said = next.removeFirst()
+        ask(said.words, told: said.told)
+    }
+    /// What was said since the last step, for the AI.
+    private func news() -> String {
+        let new = next.filter { !$0.told }
+        for i in next.indices { next[i].told = true }
+        return new.isEmpty ? "" : "\n\nWhile you worked, the person said:\n" + new.map { "s\($0.id): \($0.words)" }.joined(separator: "\n")
+            + "\n(If it corrects or adds to this task, put include with its id first in your next call and work it in. If it is a task of its own, leave it. You get it afterwards.)"
     }
     /// Presses each direction once, as soon as it's certain. The last word can still
     /// change while it's being said, so it waits for a moment of quiet.
@@ -367,7 +381,7 @@ final class Session {
         Sounds.shared.play(.heard)
     }
 
-    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false) {
+    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false, told: Bool = false) {
         if !guessed, Guide.wanted(text) {
             if early != nil || spent != nil { halt() }
             return showGuide()
@@ -420,12 +434,14 @@ final class Session {
                     // is clear what they want, unless it sends, pays or deletes.
                     let steps = try Steps.parse(arguments), harmless = steps.allSatisfy { $0.effect == .none }
                     if !harmless || !steps.allSatisfy({ $0.action == .open }) { try await self.certain(mine, harmless: harmless) }
-                    return try await self.act(arguments, mine)
+                    let (note, shot) = try await self.act(arguments, mine)
+                    return (note + (await self.news()), shot)
                 }
                 let said: @Sendable (String) -> Void = { [weak self] words in
                     Task { @MainActor in self?.write(words, mine) }
                 }
                 let words = (voice ? "(said aloud) \(text)" : text) + (begun ? "\n\n(You began before they had finished saying this. Part of it may be done already, so look first and only do what is missing. Not said by the user)" : "")
+                    + (told ? "\n\n(They said this while you did the task before. If you did it as part of that already, answer with an empty message. Not said by the user)" : "")
                 var reply: String
                 do {
                     reply = voice && isLive
@@ -580,6 +596,14 @@ final class Session {
                 try check(mine)
                 continue
             }
+            if step.action == .include {
+                if let i = next.firstIndex(where: { "s\($0.id)" == step.id }) {
+                    // It counts like the request itself, also as a go-ahead.
+                    asked = next.remove(at: i).words
+                    notes.append("\(step.id ?? "") belongs to this task now.")
+                } else { notes.append("There is no \(step.id ?? "") to include any more.") }
+                continue
+            }
             if step.action == .screen {
                 let all = NSScreen.screens
                 if all.count < 2 { notes.append("There is only one screen.") } else {
@@ -643,6 +667,11 @@ final class Session {
             }
             try check(mine)
             if effect != .none || unsure {
+                // They may have just said “make it Friday”.
+                if hasNews {
+                    notes.append("That step and what came after it were not done yet, because the person has just said something. Read it first.")
+                    break
+                }
                 // Never in the middle of a sentence. It could end with “but don’t send it”.
                 while early != nil || taken > 0 {
                     try check(mine)

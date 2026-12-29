@@ -32,6 +32,11 @@ import Testing
         // It can belong to the text.
         #expect(rest("Write that I am late", "Write that I am late and then go home") == nil)
     }
+    @Test func whatIsTakenInNeedsItsId() throws {
+        let steps = try Steps.parse(["steps": [["action": "include", "id": "S2"], ["action": "press", "text": "esc"]]])
+        #expect(steps.first?.id == "s2" && steps.first?.action.acts == false)
+        for bad in [["action": "include"], ["action": "include", "id": "c1"]] { #expect(throws: (any Error).self) { try Steps.parse(["steps": [bad]]) } }
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))
