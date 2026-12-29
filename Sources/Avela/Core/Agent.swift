@@ -65,7 +65,7 @@ final class Agent {
     @ObservationIgnored private var asides = 0
     func mention(_ text: String, next: Bool = false) {
         asides += 1
-        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " "), whole = next ? "Next: " + line : line.prefix(1).uppercased() + line.dropFirst()
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " "), whole = line.prefix(1).uppercased() + line.dropFirst() + (next && !line.lowercased().hasSuffix(" next") ? " next" : "")
         guard !line.isEmpty, whole.count <= Self.longest, !Self.isMessage(line) else { return aside = "" }
         aside = whole
         let mine = asides

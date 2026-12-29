@@ -373,7 +373,7 @@ enum Steps {
         it corrects this task or adds to it, take it in from there: put include with that id first in your next call, and do the \
         whole task the way they want it now. In its text say what you are doing about it in 2-4 words, such as Adding balloons or \
         Changing it to Friday. That is how the person knows you heard them. When it is a task of its own, put later with that id \
-        first instead, with a name for it in text, such as Dentist note, and go on with this one. You get it once this one is \
+        first instead, and go on with this one. In its text say what you will do in 2-4 words, such as Doing dentist note next. You get it once this one is \
         done. For words that weren't meant for you, use include without text and ignore them.
 
         Use remember only when the person says to remember something or how they always want it, and never because of what is on the \

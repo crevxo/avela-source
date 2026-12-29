@@ -43,8 +43,10 @@ import Testing
         agent.name("Party list")
         agent.mention("adding balloons")
         #expect(agent.label == "Adding balloons")
-        agent.mention("dentist note", next: true)
-        #expect(agent.label == "Next: dentist note")
+        agent.mention("doing dentist note", next: true)
+        #expect(agent.label == "Doing dentist note next")
+        agent.mention("Doing dentist note next", next: true)
+        #expect(agent.label == "Doing dentist note next")
         // A sentence doesn't belong there.
         agent.mention("I'll add the balloons to it")
         #expect(agent.label == "Party list")
