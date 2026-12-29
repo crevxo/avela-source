@@ -358,6 +358,26 @@ private final class Dictation: Recognizer, @unchecked Sendable {
 // MARK: - The microphone
 
 /// Runs the audio engine away from the main thread, because starting it can block.
+/// What the Mac plays itself, such as a video, isn't meant for Avela. macOS can take it
+/// out of what the microphone hears, the way calls do.
+enum Echo {
+    /// For trials, to hear the difference.
+    nonisolated(unsafe) static var ignored = true
+    /// With Bluetooth headphones nothing gets from the speaker to the microphone, and
+    /// this would only make them sound worse.
+    static var needed: Bool {
+        guard ignored else { return false }
+        var device = AudioDeviceID(0), size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var place = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &place, 0, nil, &size, &device) == noErr else { return true }
+        var kind = UInt32(0)
+        size = UInt32(MemoryLayout<UInt32>.size)
+        place.mSelector = kAudioDevicePropertyTransportType
+        guard AudioObjectGetPropertyData(device, &place, 0, nil, &size, &kind) == noErr else { return true }
+        return kind != kAudioDeviceTransportTypeBluetooth && kind != kAudioDeviceTransportTypeBluetoothLE
+    }
+}
+
 private final class Microphone: @unchecked Sendable {
     private let queue = DispatchQueue(label: "hover.ears", qos: .userInteractive)
     private let lock = NSLock()
@@ -413,9 +433,21 @@ private final class Microphone: @unchecked Sendable {
     }
 
     private func open() throws {
+        // Without it, hearing too much is still better than hearing nothing.
+        if Echo.needed, (try? open(clean: true)) != nil { return }
+        try open(clean: false)
+    }
+    private func open(clean: Bool) throws {
         shut()
         let engine = AVAudioEngine()
         let node = engine.inputNode
+        if clean {
+            try node.setVoiceProcessingEnabled(true)
+            // It would turn up the noise of a quiet room, and then nobody ever seems done.
+            node.isVoiceProcessingAGCEnabled = false
+            // The music stays as loud as it was.
+            node.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Trouble(Ears.Words.noMicrophone) }
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in

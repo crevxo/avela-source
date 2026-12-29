@@ -77,6 +77,9 @@ final class Trial: NSObject {
             if text == "picks" { await picks(); return NSApp.terminate(nil) }
             // Four deletes for one yes of three, with an AI that only pretends. Nothing is clicked.
             if text == "batch" { await batch(); return NSApp.terminate(nil) }
+            // --try echo --play FILE: plays that and prints what Avela hears of it, without and
+            // with leaving out the Mac's own sound. Nothing is kept.
+            if text == "echo" { await echo(); return NSApp.terminate(nil) }
             // Cuts off answers of the real Claude Code and asks again. It uses a little of the plan.
             if text == "cut" { await cut(); return NSApp.terminate(nil) }
             // What is said while it works, with an AI that only pretends. Nothing is clicked or sent.
@@ -248,6 +251,30 @@ final class Trial: NSObject {
         }
         print("asked", asked, "times")
         session.stop()
+    }
+    private func echo() async {
+        setlinebuf(stdout)
+        guard let i = CommandLine.arguments.firstIndex(of: "--play") else { return }
+        let file = CommandLine.arguments[i + 1]
+        for ignores in [false, true] {
+            Echo.ignored = ignores
+            let ears = Ears()
+            var heard: [String] = [], last = "", levels: [Double] = []
+            do {
+                try await ears.start(partial: { last = $0 }, finished: { heard.append($0); last = "" }, level: { levels.append($0) })
+                try? await Task.sleep(for: .seconds(0.8))
+                let player = Process()
+                player.executableURL = URL(filePath: "/usr/bin/afplay")
+                player.arguments = [file]
+                levels = []
+                try player.run()
+                while player.isRunning { try? await Task.sleep(for: .milliseconds(50)) }
+                let loud = levels.isEmpty ? 0 : levels.reduce(0, +) / Double(levels.count)
+                try? await Task.sleep(for: .seconds(1.6))
+                ears.stop()
+                print(ignores ? "leaves it out:" : "hears it all: ", String(format: "level %.2f,", loud), "words:", heard + (last.isEmpty ? [] : [last]))
+            } catch { print("failed:", error.localizedDescription) }
+        }
     }
     private func cut() async {
         setlinebuf(stdout)
