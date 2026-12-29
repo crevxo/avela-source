@@ -8,7 +8,11 @@ final class Session {
     /// Always the one that was chosen. If its key is gone it says so, and nothing goes
     /// to another company instead.
     static func thinker(_ maker: Maker) -> any Thinker {
-        if maker == .claudeCode { return ClaudeCode(instructions: Steps.instructions, tool: Steps.schema, model: maker.savedModel) }
+        if maker == .claudeCode {
+            let claude = ClaudeCode(instructions: Steps.instructions, tool: Steps.schema, model: maker.savedModel)
+            claude.restoreFallback(from: .standard)
+            return claude
+        }
         if maker != .chatGPT { return Keyed(maker, instructions: Steps.instructions, tool: Steps.schema) }
         let mind = Mind(instructions: Steps.instructions, tool: Steps.schema)
         mind.model = Maker.chatGPT.savedModel
@@ -1189,6 +1193,10 @@ final class Session {
         guard task != nil else { return stop() }
         halt()
         listen()
+    }
+    // The bar and its microphone indicator are hidden behind Settings.
+    func pauseListeningForSettings() {
+        if voice { deafen() }
     }
     func stop() {
         quiet()

@@ -76,6 +76,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showSetup()
             return false
         }
+        if let settings, settings.isVisible {
+            settings.makeKeyAndOrderFront(nil)
+            return false
+        }
         if bar.flight.isOut {
             bar.close()
             session.stop()
@@ -96,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The shortcut starts it, and ends it again, like the stop button.
     private func toggle() {
+        settings?.close()
         if agent.working, !session.canJoin { return session.stop() }
         session.listen()
         if Session.ready {
@@ -186,6 +191,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: Settings
 
     @objc private func showSettings() {
+        session.pauseListeningForSettings()
+        bar.settingsOpen = true
         settings?.close()
         settings = glassWindow(Settings(desk: desk))
     }
@@ -200,6 +207,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var desk: Settings.Desk {
         .init(
+            done: { [weak self] in self?.settings?.close() },
             memory: { [weak self] in self?.showMemory() },
             maker: { Maker.chosen },
             pickMaker: { [weak self] in self?.pick($0) },
@@ -210,6 +218,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.session.mind.model = $0
                 Maker.chosen.savedModel = $0
                 self?.session.warm()
+            },
+            setFallback: { [weak self] enabled in
+                UserDefaults.standard.set(enabled, forKey: "claudeToChatGPT")
+                (self?.session.mind as? ClaudeCode)?.fallbackEnabled = enabled
             },
             fast: session.mind.fast,
             setFast: { [weak self] in
@@ -306,7 +318,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     /// The keyboard goes to the next of our windows, or back to the app before.
     private func closed() {
-        if settings?.isVisible == false { settings = nil }
+        if settings?.isVisible == false { settings = nil; bar.settingsOpen = false }
         // It is hidden while the card is there, and comes back after that.
         if setup?.isVisible == false, !DragHelp.shared.isOpen { setup = nil }
         if let next = [makerSetup, liveSetup, memory, settings, guide, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }

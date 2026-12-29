@@ -4,6 +4,7 @@ import SwiftUI
 struct Settings: View {
     /// What the app does with a choice, and what it knows at the moment.
     @MainActor struct Desk {
+        var done: () -> Void = {}
         var memory: () -> Void = {}
         var maker: () -> Maker = { .chatGPT }
         var pickMaker: (Maker) -> Void = { _ in }
@@ -11,6 +12,7 @@ struct Settings: View {
         var models: () -> [(id: String, name: String)] = { [] }
         var model: () -> String? = { nil }
         var pickModel: (String) -> Void = { _ in }
+        var setFallback: (Bool) -> Void = { _ in }
         var fast = true
         var setFast: (Bool) -> Void = { _ in }
         /// The Live model, or "" when it's off.
@@ -42,6 +44,7 @@ struct Settings: View {
     @State private var menuBar = false
     @State private var updates = true
     @State private var chats = Chats.on
+    @State private var fallback = UserDefaults.standard.bool(forKey: "claudeToChatGPT")
     @State private var early = ClaudeCode.startsEarly
     /// Some copies can't replace themselves.
     @State private var works = Updater.works
@@ -55,7 +58,13 @@ struct Settings: View {
         (_newer, _money) = (State(initialValue: desk.newer()), State(initialValue: Self.spent))
     }
     var body: some View {
-        rows.windowMargins()
+        ViewThatFits(in: .vertical) {
+            rows.windowMargins()
+            ScrollView { rows.windowMargins() }
+        }
+        .frame(width: windowWidth)
+        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 800) - 16)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             (fast, login, menuBar, updates) = (desk.fast, desk.login, desk.menuBar, desk.updates)
             refresh()
@@ -64,7 +73,12 @@ struct Settings: View {
     }
     var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 12)
+            HStack {
+                Text("Settings").font(.system(size: 24, weight: .bold))
+                Text("v\(Updater.version) · Build \(Updater.build)").foregroundStyle(.secondary)
+                Spacer()
+                Button("Done", action: desk.done).buttonStyle(.bordered).keyboardShortcut("w", modifiers: .command)
+            }.padding(.bottom, 12)
             row("AI", maker == .chatGPT ? maker.takes : nil) {
                 Picker("AI", selection: Binding { maker } set: { desk.pickMaker($0); refresh() }) {
                     ForEach(Maker.allCases, id: \.self) { Text($0 == .chatGPT ? "\($0.name) (Recommended)" : $0.name).tag($0) }
@@ -89,6 +103,9 @@ struct Settings: View {
                 }
             }
             if maker == .claudeCode {
+                row("Use ChatGPT at Claude’s limit", "Shares the request and screen with ChatGPT") {
+                    Toggle("Use ChatGPT at Claude’s limit", isOn: Binding { fallback } set: { fallback = $0; desk.setFallback($0) })
+                }
                 row("Start before I finish", "Faster, but uses more of your plan") {
                     Toggle("Start before I finish", isOn: Binding { early } set: { early = $0; ClaudeCode.startsEarly = $0 })
                 }

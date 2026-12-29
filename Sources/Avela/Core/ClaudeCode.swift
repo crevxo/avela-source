@@ -9,6 +9,33 @@ final class ClaudeCode: Thinker {
     ]
     var model: String? { didSet { if model != oldValue { hangUp() } } }
     var fast = false
+    var fallbackEnabled = false {
+        didSet { if !fallbackEnabled { resetFallback() } }
+    }
+    var makeBackup: () -> any Thinker = { Session.thinker(.chatGPT) }
+    private var backup: (any Thinker)?
+    var now: () -> Date = { Date() }
+    private var retryAt: Date?
+    private var reportedReset: Date?
+    private var defaults: UserDefaults?
+    private static let retryKey = "claudeFallbackRetryAt"
+
+    func restoreFallback(from store: UserDefaults) {
+        defaults = store
+        fallbackEnabled = store.bool(forKey: "claudeToChatGPT")
+        if fallbackEnabled { retryAt = store.object(forKey: Self.retryKey) as? Date }
+    }
+    private func resetFallback() {
+        backup?.close()
+        backup = nil
+        retryAt = nil
+        defaults?.removeObject(forKey: Self.retryKey)
+    }
+    @MainActor private final class Attempt {
+        var acted = false
+        func mark() { acted = true }
+    }
+    nonisolated static let usageLimit = Trouble("You’ve reached your Claude usage limit. Try again later.")
     /// The person decides whether it may begin before they have finished.
     var charges: Bool { !Self.startsEarly }
     static var startsEarly: Bool {
@@ -28,6 +55,7 @@ final class ClaudeCode: Thinker {
     private var request = 0, message = 0
     /// An answer was cut off, and the end of it hasn't come yet.
     private var ending = false
+    private var limitRejected = false
     /// The one before was cut off, which the next one should know.
     private var cut = false
     private var said: (String) -> Void = { _ in }
@@ -150,11 +178,45 @@ final class ClaudeCode: Thinker {
         old?.resume(throwing: error)
     }
     func close() {
+        // Keep the deadline across restarts and provider changes.
+        backup?.close()
+        backup = nil
         (last, closed) = (nil, true)
         hangUp(CancellationError())
     }
 
     func ask(_ text: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
+        try Task.checkCancellation()
+        guard !closed else { throw CancellationError() }
+        if let retryAt, retryAt <= now() { resetFallback() }
+        if !fallbackEnabled || retryAt == nil {
+            let attempt = Attempt()
+            do {
+                return try await askClaude(text, shot: shot, act: { args in
+                    await MainActor.run { attempt.mark() }
+                    return try await act(args)
+                }, said: said)
+            } catch let issue as Trouble where issue == Self.usageLimit && fallbackEnabled {
+                try Task.checkCancellation()
+                guard !closed else { throw CancellationError() }
+                // A later Claude turn must not resume the request ChatGPT handled.
+                last = nil
+                let current = now()
+                retryAt = reportedReset.flatMap { $0 > current ? $0 : nil } ?? current.addingTimeInterval(3600)
+                defaults?.set(retryAt, forKey: Self.retryKey)
+                // Never replay a request after it has already touched the desktop.
+                if attempt.acted {
+                    throw Trouble("Claude hit its limit after starting. Ask ChatGPT to continue from here.")
+                }
+            }
+        }
+        let plan = backup ?? makeBackup()
+        backup = plan
+        plan.fast = fast
+        return try await plan.ask(text, shot: shot, act: act, said: said)
+    }
+
+    private func askClaude(_ text: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
         cutOff()
         request += 1
         let me = request
@@ -203,6 +265,8 @@ final class ClaudeCode: Thinker {
     private func say(_ text: String, _ shot: Shot?) async throws -> String {
         try Task.checkCancellation()
         guard let wire else { throw Trouble("Claude Code stopped. Try again.") }
+        limitRejected = false
+        reportedReset = nil
         var parts: [JSON] = []
         if let shot {
             pictures += 1
@@ -238,6 +302,12 @@ final class ClaudeCode: Thinker {
             return
         }
         switch event["type"] as? String {
+        case "rate_limit_event":
+            guard let info = event["rate_limit_info"] as? JSON else { break }
+            limitRejected = info["status"] as? String == "rejected"
+            if limitRejected, let timestamp = info["resetsAt"] as? Double ?? info["resets_at"] as? Double {
+                reportedReset = Date(timeIntervalSince1970: timestamp > 1e12 ? timestamp / 1000 : timestamp)
+            }
         case "stream_event":
             let inner = event["event"] as? JSON
             if inner?["type"] as? String == "message_start" { part = "" }
@@ -250,7 +320,7 @@ final class ClaudeCode: Thinker {
             guard let next = waiting else { return }
             waiting = nil
             let text = event["result"] as? String ?? ""
-            if event["is_error"] as? Bool == true || event["subtype"] as? String != "success" { next.resume(throwing: Self.trouble(text)) } else { next.resume(returning: text) }
+            if event["is_error"] as? Bool == true || event["subtype"] as? String != "success" { next.resume(throwing: limitRejected ? Self.usageLimit : Self.trouble(text)) } else { next.resume(returning: text) }
         default: break
         }
     }
@@ -265,8 +335,9 @@ final class ClaudeCode: Thinker {
     nonisolated static func trouble(_ text: String) -> Trouble {
         let low = text.lowercased()
         if low.contains("/login") || low.contains("logged in") || low.contains("authenticat") || low.contains("oauth") { return Trouble("Claude Code isn’t signed in. Open Avela’s settings to see how.") }
-        if low.contains("limit") || low.contains("credit") { return Trouble("You’ve reached your Claude usage limit. Try again later.") }
-        if low.contains("too long") { return Trouble(Mind.Words.long) }
+        if low.contains("context limit") || low.contains("context window") || low.contains("too long") { return Trouble(Mind.Words.long) }
+        if ["usage limit", "rate limit", "rate_limit", "claude limit", "hit your limit", "hit your claude", "plan limit", "quota exceeded", "session limit", "weekly limit", "out of extra usage"].contains(where: low.contains) { return usageLimit }
+        if low.contains("credit") { return Trouble("Claude is out of credits.") }
         return Trouble("Claude couldn’t answer. Try again.")
     }
 }

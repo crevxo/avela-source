@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 [ -z "$(git status --porcelain)" ] || { echo "Commit everything first." >&2; exit 1; }
+[ "$(git rev-parse --is-shallow-repository)" = false ] || { echo "Release builds need the full commit history." >&2; exit 1; }
 rm -rf dist
 mkdir -p dist/dmg
 INSTALL_DIR="$PWD/dist/dmg" ./build.sh
@@ -11,7 +12,7 @@ APP="dist/dmg/Avela.app"
 codesign --verify --deep --strict "$APP"
 # An update without this certificate is turned down by every Avela out there.
 codesign -d -r- "$APP" 2>&1 | grep -q 'certificate' || { echo "It isn't signed with Avela Signing." >&2; exit 1; }
-if strings - "$APP/Contents/MacOS/Avela" | grep -q "$HOME"; then echo "Your home folder is named in it." >&2; exit 1; fi
+if strings - "$APP/Contents/MacOS/Avela" | grep -F "$HOME" > /dev/null; then echo "Your home folder is named in it." >&2; exit 1; fi
 ditto -c -k --keepParent "$APP" dist/Avela.zip
 # The window with the arrow. dmgbuild writes how it looks without opening the Finder.
 [ -x .build/dmg/bin/dmgbuild ] || { python3 -m venv .build/dmg && .build/dmg/bin/pip install -q dmgbuild; }

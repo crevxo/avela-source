@@ -2,7 +2,9 @@
 # Builds Avela.app and puts it in Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="0.5.8"
+VERSION="0.5.9"
+# One build number per revision, including rebuilds of the same release.
+BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
 APP="$STAGE/Avela.app"
@@ -30,7 +32,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIconName</key><string>Avela</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUILD</string>
     <key>LSMinimumSystemVersion</key><string>26.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>

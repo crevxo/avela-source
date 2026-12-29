@@ -282,6 +282,13 @@ final class BarWindow {
     static var aside: CGFloat = 0
     private let agent: Agent
     let panel = FloatingPanel(size: CGSize(width: 460, height: 300))
+    // The transparent part of the 460 x 300 panel can intercept clicks too.
+    var settingsOpen = false {
+        didSet {
+            if settingsOpen { panel.orderOut(nil) }
+            else if flight.isOut { panel.orderFrontRegardless() }
+        }
+    }
     private var monitors: [Any?] = []
     private(set) var screen: NSScreen?
     var moved: (NSScreen) -> Void = { _ in }
@@ -326,7 +333,7 @@ final class BarWindow {
             // Not quite nothing, or it wouldn't be drawn.
             panel.alphaValue = seen ? 1 : 0.01
             panel.ignoresMouseEvents = !seen
-            if !panel.isVisible { panel.orderFrontRegardless() }
+            if !settingsOpen && !panel.isVisible { panel.orderFrontRegardless() }
         }
     }
     private var dropPlace: CGRect {

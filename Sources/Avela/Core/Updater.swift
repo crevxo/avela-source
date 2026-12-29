@@ -23,6 +23,7 @@ final class Updater {
         get { UserDefaults.standard.object(forKey: "updates") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "updates") }
     }
+    static var build: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "dev" }
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0" }
 
     private(set) var ready: Ready?

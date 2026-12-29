@@ -5,6 +5,8 @@ import Testing
 /// Answers like Claude Code does, one line of JSON at a time.
 private final class FakeClaude: Wire, @unchecked Sendable {
     var answers: [String], sent: [JSON] = [], closed = false, error = false, interrupts = false
+    var rejected = false
+    var reset: Double?
     private var line: (@Sendable (Data) -> Void)?
     init(_ answers: [String]) { self.answers = answers }
     func open(line: @escaping @Sendable (Data) -> Void, ended: @escaping @Sendable () -> Void) throws { self.line = line }
@@ -20,6 +22,12 @@ private final class FakeClaude: Wire, @unchecked Sendable {
         }
         guard !answers.isEmpty else { return }
         let text = answers.removeFirst()
+        if rejected {
+            var info: JSON = ["status": "rejected"]
+            info["resetsAt"] = reset
+            let event: JSON = ["type": "rate_limit_event", "rate_limit_info": info]
+            line?(try! JSONSerialization.data(withJSONObject: event))
+        }
         for event in [
             ["type": "stream_event", "event": ["type": "message_start"]],
             ["type": "stream_event", "event": ["type": "content_block_delta", "delta": ["type": "text_delta", "text": text]]],
@@ -33,6 +41,79 @@ private final class FakeClaude: Wire, @unchecked Sendable {
 struct ClaudeCodeTests {
     private func shot(_ byte: UInt8) -> Shot { Shot(jpeg: Data([byte]), area: .zero, display: 0, look: 0) }
     private final class Box<T>: @unchecked Sendable { var value: T; init(_ value: T) { self.value = value } }
+
+    @Test func usageLimitUsesTheBackupUntilDisabled() async throws {
+        let primary = FakeClaude(["You've hit your limit · resets later"])
+        primary.error = true
+        let second = FakeClaude(["Done", "Again"])
+        let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in primary })
+        mind.makeBackup = { ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in second }) }
+        mind.fallbackEnabled = true
+        let act: Thinker.Act = { _ in ("", nil) }
+        #expect(try await mind.ask("One", shot: shot(1), act: act, said: { _ in }) == "Done")
+        #expect(try await mind.ask("Two", shot: nil, act: act, said: { _ in }) == "Again")
+        #expect(primary.sent.count == 1 && second.sent.count == 2)
+        #expect(second.parts(0).first?["type"] as? String == "image")
+        mind.fallbackEnabled = false
+        #expect(second.closed)
+        primary.answers = ["usage limit"]
+        await #expect(throws: ClaudeCode.usageLimit) { try await mind.ask("Three", shot: nil, act: act, said: { _ in }) }
+        #expect(ClaudeCode.trouble("context limit") != ClaudeCode.usageLimit)
+        #expect(ClaudeCode.trouble("not logged in") != ClaudeCode.usageLimit)
+    }
+
+    @Test(arguments: [3600, 14400])
+    func retryDeadlineSurvivesRestart(seconds: Int) async throws {
+        let name = UUID().uuidString
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        store.set(true, forKey: "claudeToChatGPT")
+        let start = Date(timeIntervalSince1970: 1800000000)
+        let first = FakeClaude(["Usage limit"])
+        first.error = true
+        first.rejected = true
+        if seconds != 3600 { first.reset = start.timeIntervalSince1970 + Double(seconds) }
+        let plan = FakeClaude(["Backup", "Still backup"])
+        let primary = FakeClaude(["Back"])
+        func client(_ wire: FakeClaude, _ elapsed: Int) -> ClaudeCode {
+            let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in wire })
+            mind.now = { start.addingTimeInterval(Double(elapsed)) }
+            mind.restoreFallback(from: store)
+            mind.makeBackup = { ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in plan }) }
+            return mind
+        }
+        let act: Thinker.Act = { _ in ("", nil) }
+        let initial = client(first, 0)
+        #expect(try await initial.ask("One", shot: nil, act: act, said: { _ in }) == "Backup")
+        initial.close()
+        let next = client(primary, seconds - 1)
+        #expect(try await next.ask("Two", shot: nil, act: act, said: { _ in }) == "Still backup")
+        #expect(primary.sent.isEmpty)
+        next.now = { start.addingTimeInterval(Double(seconds)) }
+        #expect(try await next.ask("Three", shot: nil, act: act, said: { _ in }) == "Back")
+        next.close()
+    }
+
+    @Test func structuredRejectionWithoutLimitText() async throws {
+        let wire = FakeClaude(["Request failed"])
+        wire.error = true
+        wire.rejected = true
+        let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in wire })
+        await #expect(throws: ClaudeCode.usageLimit) {
+            try await mind.ask("One", shot: nil, act: { _ in ("", nil) }, said: { _ in })
+        }
+    }
+
+    @Test func noReplayAfterAnAction() async throws {
+        let wire = FakeClaude([#"{"steps":[{"action":"press","text":"esc"}]}"#, "Usage limit"])
+        let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in wire })
+        mind.fallbackEnabled = true
+        mind.makeBackup = { Issue.record("Replayed an action"); return mind }
+        await #expect(throws: Trouble.self) {
+            try await mind.ask("Close", shot: nil, act: { _ in wire.error = true; return ("Done", nil) }, said: { _ in })
+        }
+        #expect(wire.sent.count == 2)
+    }
 
     @Test func itActsThenAnswers() async throws {
         let fake = FakeClaude(["```json\n{\"steps\":[{\"action\":\"press\",\"text\":\"esc\"}]}\n```", "All set", "-"])
