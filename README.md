@@ -11,6 +11,7 @@ Built with SwiftUI and Metal. Early version, so keep an eye on what it does.
 - Writes answers, notes, sketches and arrows on the screen.
 - Asks before it sends, pays or deletes, when it recognizes the step. Press Tab for yes. After 10 seconds without an answer, it cancels.
 - Stops when you press Escape.
+- Opens its settings when you ask, from its Dock icon, or with ⌘, when it is in front.
 
 ## Privacy
 

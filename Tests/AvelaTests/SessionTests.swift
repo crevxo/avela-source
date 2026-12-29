@@ -61,6 +61,37 @@ import Testing
             #expect(!review.frame.contains(spot), "covers its button")
         }
     }
+    @Test func theDragCardNeverCoversTheWindow() {
+        let screen = CGRect(x: 0, y: 80, width: 1700, height: 1000)
+        let windows: [(CGRect, DragHelp.Side)] = [
+            (CGRect(x: 400, y: 400, width: 720, height: 600), .below),
+            (CGRect(x: 155, y: 85, width: 740, height: 988), .right),
+            (CGRect(x: 960, y: 90, width: 740, height: 980), .left),
+            (CGRect(x: 1500, y: 300, width: 740, height: 700), .below),
+            (CGRect(x: 0, y: 80, width: 1700, height: 860), .above),
+        ]
+        for (window, side) in windows {
+            let (card, found) = DragHelp.place(beside: window, in: screen)
+            #expect(found == side && screen.contains(card))
+            let both = card.intersection(window)
+            #expect(both.isNull || both.width * both.height == 0, "\(window)")
+        }
+        // One that fills the screen leaves no place, but the card has to stay in reach.
+        #expect(screen.contains(DragHelp.place(beside: screen, in: screen).0))
+        #expect(AppTileView.file.isFileURL && AppTileView.file.writableTypes(for: .general).contains(.fileURL))
+    }
+    @Test func plainSettingsAreTheMacs() {
+        #expect(Settings.isOwn("Avela settings") && Settings.isOwn("Avela’s settings"))
+        #expect(!Settings.isOwn("settings") && !Settings.isOwn("System Settings") && !Settings.isOwn("your settings"))
+        #expect(Quick.step("open settings")?.text == "settings")
+        // It may go on with “settings”, and opening Avela again would put it away.
+        #expect(Quick.step("open avela") == nil && Quick.step("open avela settings") == nil)
+    }
+    @Test func settingsOpenWhenAskedForByName() {
+        for yes in ["Open your settings.", "settings", "Avela settings", "Hey Avela, open your settings please", "show me your settings", "Can you open Avela’s settings?"] { #expect(Settings.wanted(yes), "\(yes)") }
+        // Those are the Mac's, or a request about something else.
+        for no in ["open settings", "open system settings", "open the settings for wifi", "change your settings to dark mode", "go to settings", ""] { #expect(!Settings.wanted(no), "\(no)") }
+    }
     @Test func aTabInTheMiddleOfTypingIsNoYes() {
         #expect(Review.meant(shown: 2, typed: 60))
         #expect(!Review.meant(shown: 0.2, typed: 60) && !Review.meant(shown: 2, typed: 0.4))

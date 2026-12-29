@@ -51,6 +51,8 @@ final class Session {
     private var screen: NSScreen
     var currentScreen: () -> NSScreen? = { nil }
     var needsSetup: () -> Void = {}
+    var showSettings: () -> Void = {}
+    private var settingsWait = false
     /// While Avela clicks, its own bar must not be in the way.
     var stepAside: (Bool) -> Void = { _ in }
     var letGo: () -> Void = {}
@@ -151,7 +153,7 @@ final class Session {
             }
         }
         // Live takes the next clause while it still works on the one before.
-        guard task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
+        guard !Settings.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
         guess = Task {
             // Once the words hold still, they are probably all of them.
             try? await Task.sleep(for: .milliseconds(180))
@@ -186,7 +188,7 @@ final class Session {
             return
         }
         // A request that runs without Live leaves its sound behind.
-        if isLive, Quick.step(words) != nil || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
+        if isLive, Quick.step(words) != nil || Settings.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
         if Self.isEnd(words) { return stop() }
         if agent.signingIn {
@@ -249,9 +251,13 @@ final class Session {
     }
 
     func ask(_ text: String, early guessed: Bool = false, plain: Bool = false) {
+        if !guessed, Settings.wanted(text) || Self.isClear(text) {
+            // The first words of it may have started a request of their own.
+            if early != nil || spent != nil { halt() }
+            return Self.isClear(text) ? board.close() : showSettings()
+        }
         guard Self.ready else { return needsSetup() }
         if !guessed {
-            if Self.isClear(text) { return board.close() }
             if !plain, task == nil || early != nil, let step = Quick.step(text) { return run(step, text) }
         }
         task?.cancel()
@@ -380,6 +386,12 @@ final class Session {
             try check(mine)
             if step.action.draws {
                 draw(step)
+                continue
+            }
+            if step.action == .open, Settings.isOwn(step.text ?? "") {
+                // Not before the work is done. The window would take the keys and clicks.
+                settingsWait = true
+                notes.append("Your settings open for the person as soon as you are done. You can't see or click that window.")
                 continue
             }
             if step.action == .password {
@@ -671,6 +683,10 @@ final class Session {
         review.close()
         agent.phase = voice ? .listening : .idle
         if !voice { takeover.stop() }
+        if settingsWait {
+            settingsWait = false
+            showSettings()
+        }
     }
     /// Ends what is running and keeps listening.
     private func halt() {

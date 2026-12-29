@@ -13,6 +13,12 @@ final class Trial: NSObject {
     func run(_ text: String) {
         Task { @MainActor in
             if text == "scan" { return await scan() }
+            if text == "drag" {
+                // Shows the card beside System Settings, for a picture of it.
+                DragHelp.shared.show(.hands, always: true)
+                try? await Task.sleep(for: .seconds(12))
+                return NSApp.terminate(nil)
+            }
             if text == "flight" { return await flight() }
             if text == "hands" { await hands() } else { await ask(text) }
             session.close()
@@ -143,11 +149,16 @@ final class Trial: NSObject {
         back.setFrameOrigin(CGPoint(x: screen.frame.midX - 230, y: screen.frame.minY))
         back.orderFrontRegardless()
         host.bar.panel.orderOut(nil)
+        // With an icon of its own in the Dock.
+        NSApp.setActivationPolicy(.regular)
         try? await Task.sleep(for: .milliseconds(1500))
-        host.bar.open()
+        print("slot:", Flight.slot(on: screen))
+        fflush(stdout)
+        try? await Task.sleep(for: .milliseconds(1500))
+        host.bar.open(at: CGPoint(x: screen.frame.midX, y: screen.frame.midY))
         try? await Task.sleep(for: .milliseconds(1100))
         host.bar.close()
-        try? await Task.sleep(for: .milliseconds(800))
+        try? await Task.sleep(for: .milliseconds(1500))
         NSApp.terminate(nil)
     }
     @objc private func press() { clicks += 1 }

@@ -105,7 +105,7 @@ final class Live {
     func wake() throws {
         rest()
         guard line == nil else { return }
-        guard let key = key(), !key.isEmpty else { throw Trouble("Live needs an OpenAI API key. Add it from the menu.") }
+        guard let key = key(), !key.isEmpty else { throw Trouble("Live needs an OpenAI API key. Add it in Avela’s settings.") }
         var request = URLRequest(url: URL(string: "wss://api.openai.com/v1/realtime?model=\(model.rawValue)")!)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 10
@@ -175,7 +175,7 @@ final class Live {
     }
     nonisolated static func refusal(_ status: Int) -> Trouble {
         switch status {
-        case 401: Trouble("OpenAI didn’t accept your API key. Check it in the menu under Live.")
+        case 401: Trouble("OpenAI didn’t accept your API key. Check it in Avela’s settings.")
         case 403: Trouble("Your OpenAI key can’t use Live. Check its permissions.")
         case 429: Trouble("Your OpenAI key has reached its limit or has no credit left.")
         case 500...: Trouble("Live is having trouble right now. Try again in a moment.")

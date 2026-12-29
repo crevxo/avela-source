@@ -370,6 +370,8 @@ final class Hands: @unchecked Sendable {
             }
             url = app
         }
+        // Opening it again would put it away, like a click in the Dock.
+        if url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL { return "That is you. You are open already." }
         try check(stop)
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: setup)
         // Keys sent before it's in front would go to the app that was there.

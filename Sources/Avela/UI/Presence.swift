@@ -6,10 +6,12 @@ import SwiftUI
 struct Presence: View {
     let phase: Agent.Phase
     let level: () -> Double
+    /// From 0 to 1: how much it holds still as an even circle.
+    var calm = 0.0
     static let size: CGFloat = 46
 
     var body: some View {
-        Light(phase: phase, level: level)
+        Light(phase: phase, level: level, calm: calm)
             // Room for the drop to swell and for its soft shadow.
             .frame(width: Self.size * 1.5, height: Self.size * 1.5)
             .padding(-Self.size * 0.25)
@@ -20,6 +22,7 @@ struct Presence: View {
 private struct Light: NSViewRepresentable {
     let phase: Agent.Phase
     let level: () -> Double
+    let calm: Double
 
     func makeCoordinator() -> Renderer? { Renderer.make() }
     func makeNSView(context: Context) -> MTKView {
@@ -34,6 +37,7 @@ private struct Light: NSViewRepresentable {
     func updateNSView(_ view: MTKView, context: Context) {
         guard let renderer = context.coordinator else { return }
         renderer.level = level
+        renderer.calm = Float(calm)
         renderer.aim(phase)
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         view.isPaused = still
@@ -53,6 +57,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     let device: MTLDevice
     var level: () -> Double = { 0 }
+    var calm: Float = 0
+    /// With this the edge has no waves.
+    private static let round: Float = -0.35
     private let queue: MTLCommandQueue
     private let pipeline: MTLRenderPipelineState
     private var values = Values(), goal = Values()
@@ -126,11 +133,43 @@ final class Renderer: NSObject, MTKViewDelegate {
               let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
         else { return }
         encoder.setRenderPipelineState(pipeline)
-        encoder.setFragmentBytes(&values, length: MemoryLayout<Values>.stride, index: 0)
+        var shown = values
+        shown.sway += (Self.round - shown.sway) * calm
+        encoder.setFragmentBytes(&shown, length: MemoryLayout<Values>.stride, index: 0)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
         encoder.endEncoding()
         buffer.present(drawable)
         buffer.commit()
+    }
+
+    /// One still picture of the drop, for the icon. The drop is two thirds as wide
+    /// as the picture, with the shadow around it.
+    static func still(_ side: Int, time: Float = 2.2) -> CGImage? {
+        guard let me = make() else { return nil }
+        let form = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: side, height: side, mipmapped: false)
+        form.usage = [.renderTarget, .shaderRead]
+        form.storageMode = .shared
+        guard let texture = me.device.makeTexture(descriptor: form), let buffer = me.queue.makeCommandBuffer() else { return nil }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        guard let encoder = buffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        // At rest it is an even circle.
+        var values = Values(time: time, warmth: 1, light: 1, swell: 0, sway: round)
+        encoder.setRenderPipelineState(me.pipeline)
+        encoder.setFragmentBytes(&values, length: MemoryLayout<Values>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+        buffer.commit()
+        buffer.waitUntilCompleted()
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        texture.getBytes(&bytes, bytesPerRow: side * 4, from: MTLRegionMake2D(0, 0, side, side), mipmapLevel: 0)
+        let info = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
+        return bytes.withUnsafeMutableBytes {
+            CGContext(data: $0.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info)?.makeImage()
+        }
     }
 
     private static let shader = """

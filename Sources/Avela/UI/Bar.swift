@@ -205,9 +205,9 @@ final class BarWindow {
     }
 
     /// Comes out of the Dock, as the bar or as the drop alone.
-    func open(asDrop: Bool = false) {
+    func open(asDrop: Bool = false, at mouse: CGPoint = NSEvent.mouseLocation) {
         guard !flight.isOut else { return }
-        follow(NSEvent.mouseLocation)
+        follow(mouse)
         guard let screen else { return }
         panel.orderOut(nil)
         let end = asDrop ? CGRect(x: panel.frame.midX - 23, y: panel.frame.maxY - 5 - Presence.size, width: Presence.size, height: Presence.size) : place

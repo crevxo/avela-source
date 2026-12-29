@@ -22,11 +22,11 @@ final class Gallery {
             // The two windows the person sets things up in.
             back.contentView = NSHostingView(rootView: Self.backgrounds[0].1)
             back.orderFrontRegardless()
-            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in }))] {
-                let window = FloatingPanel(size: CGSize(width: 460, height: 400))
-                window.contentView = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark))
+            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.1 Terra")] }, model: { "a" }, live: { Live.Model.mini.rawValue }))))] {
+                let window = FloatingPanel(size: CGSize(width: 460, height: name == "settings" ? 500 : 400))
+                window.contentView = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark).environment(\.controlActiveState, .key))
                 window.appearance = NSAppearance(named: .darkAqua)
-                window.setFrameOrigin(CGPoint(x: area.midX - 230, y: area.minY + 40))
+                window.setFrameOrigin(CGPoint(x: area.midX - 230, y: area.maxY - window.frame.height - 10))
                 window.orderFrontRegardless()
                 await photo("\(folder)/window-\(name)")
                 window.close()

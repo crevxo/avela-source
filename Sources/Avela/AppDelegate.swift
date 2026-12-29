@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem?
     private var setup: NSWindow?
     private var liveSetup: NSWindow?
+    private var settings: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let i = CommandLine.arguments.firstIndex(of: "--gallery"), CommandLine.arguments.count > i + 1 {
@@ -19,10 +20,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Gallery(self).run(CommandLine.arguments[i + 1])
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--icon"), CommandLine.arguments.count > i + 1 {
+            Slot.draw(into: CommandLine.arguments[i + 1])
+            return NSApp.terminate(nil)
+        }
         session.currentScreen = { [weak self] in self?.bar.screen }
         session.stepAside = { [weak self] in self?.bar.panel.ignoresMouseEvents = $0 }
         session.letGo = { [weak self] in self?.bar.letGo() }
         session.pointer.home = { [weak self] in self?.bar.drop }
+        session.showSettings = { [weak self] in self?.showSettings() }
         session.needsSetup = { [weak self] in self?.showSetup() }
         let saved = UserDefaults.standard
         session.mind.model = saved.string(forKey: "model") ?? session.mind.model
@@ -72,7 +78,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Session.ready { bar.open(asDrop: true) }
     }
 
-    /// Without one, copy, paste and select all don't work in the bar.
+    /// For its shortcuts. Without an Edit menu, copy, paste and select all don't work in the bar.
     private func makeEditMenu() {
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -81,11 +87,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
         let main = NSMenu()
-        main.addItem(NSMenuItem())
+        let own = NSMenu()
+        add("Settings…", #selector(showSettings), to: own, key: ",")
+        add("Quit Avela", #selector(quit), to: own, key: "q")
+        main.addItem(withTitle: "Avela", action: nil, keyEquivalent: "").submenu = own
         main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
         NSApp.mainMenu = main
     }
+    /// Only for those who want it there.
     private func makeMenu() {
+        if let item { NSStatusBar.system.removeStatusItem(item) }
+        item = nil
+        guard Self.inMenuBar else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: true) { box in
             NSColor.black.setFill()
@@ -102,50 +115,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        func add(_ title: String, _ action: Selector, key: String = "") {
-            menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
-        }
-        add(agent.working ? "Stop" : "Talk", #selector(talk))
-        add("Type…", #selector(type))
-        if bar.flight.isOut { add("Put Away", #selector(tuck)) }
-        if !board.cards.isEmpty { add("Clear Notes", #selector(clear)) }
+        add(agent.working ? "Stop" : "Talk", #selector(talk), to: menu)
+        fill(menu)
         menu.addItem(.separator())
-        let models = NSMenu()
-        for model in session.mind.models {
-            let entry = models.addItem(withTitle: model.name, action: #selector(pick), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = model.id
-            entry.state = model.id == session.mind.model ? .on : .off
-        }
-        if models.items.isEmpty { models.addItem(withTitle: "Not connected yet", action: nil, keyEquivalent: "") }
-        menu.addItem(withTitle: "Model", action: nil, keyEquivalent: "").submenu = models
-        let speeds = NSMenu()
-        for speed in Hands.Speed.allCases {
-            let entry = speeds.addItem(withTitle: speed.rawValue, action: #selector(mouse), keyEquivalent: "")
-            entry.target = self
-            entry.state = speed == .chosen ? .on : .off
-        }
-        menu.addItem(withTitle: "Mouse Speed", action: nil, keyEquivalent: "").submenu = speeds
-        add("Fast Answers (uses more of your plan)", #selector(fast))
-        menu.items.last?.state = session.mind.fast ? .on : .off
-        let lives = NSMenu()
-        for (title, value) in [("Off", ""), ("Live", Live.Model.full.rawValue), ("Live, cheaper", Live.Model.mini.rawValue)] {
-            let entry = lives.addItem(withTitle: title, action: #selector(pickLive), keyEquivalent: "")
-            entry.target = self
-            entry.representedObject = value
-            entry.state = value == (Session.wantsLive ? session.live.model.rawValue : "") ? .on : .off
-        }
-        lives.addItem(.separator())
-        lives.addItem(withTitle: String(format: "$%.2f of $%.0f this month", Budget.spent, Budget.limit), action: nil, keyEquivalent: "")
-        lives.addItem(withTitle: "Key and Limit…", action: #selector(showLive), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "Live", action: nil, keyEquivalent: "").submenu = lives
-        add("Sounds", #selector(sounds))
-        menu.items.last?.state = Sounds.shared.on ? .on : .off
-        add("Open at Login", #selector(login))
-        menu.items.last?.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        add("Permissions…", #selector(showSetup))
+        add("Settings…", #selector(showSettings), to: menu, key: ",")
+        add("Quit Avela", #selector(quit), to: menu, key: "q")
+    }
+    /// A right click on the Dock icon. macOS adds Quit itself.
+    func applicationDockMenu(_ app: NSApplication) -> NSMenu? {
+        let menu = NSMenu()
+        fill(menu)
         menu.addItem(.separator())
-        add("Quit Avela", #selector(quit), key: "q")
+        add("Settings…", #selector(showSettings), to: menu)
+        return menu
+    }
+    private func fill(_ menu: NSMenu) {
+        add("Type…", #selector(type), to: menu)
+        if bar.flight.isOut { add("Put Away", #selector(tuck), to: menu) }
+        if !board.cards.isEmpty { add("Clear Notes", #selector(clear), to: menu) }
+    }
+    private func add(_ title: String, _ action: Selector, to menu: NSMenu, key: String = "") {
+        menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
     }
     @objc private func talk() { toggle() }
     @objc private func type() {
@@ -158,20 +148,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.close()
     }
     @objc private func clear() { board.close() }
-    @objc private func pick(_ item: NSMenuItem) {
-        session.mind.model = item.representedObject as? String
-        UserDefaults.standard.set(session.mind.model, forKey: "model")
-        session.warm()
+
+    // MARK: Settings
+
+    @objc private func showSettings() {
+        settings?.close()
+        settings = glassWindow(Settings(desk: desk))
     }
-    @objc private func mouse(_ item: NSMenuItem) {
-        if let speed = Hands.Speed(rawValue: item.title) { Hands.Speed.chosen = speed }
+    private var desk: Settings.Desk {
+        .init(
+            models: { [weak self] in self?.session.mind.models ?? [] },
+            model: { [weak self] in self?.session.mind.model },
+            pickModel: { [weak self] in
+                self?.session.mind.model = $0
+                UserDefaults.standard.set($0, forKey: "model")
+                self?.session.warm()
+            },
+            fast: session.mind.fast,
+            setFast: { [weak self] in
+                self?.session.mind.fast = $0
+                UserDefaults.standard.set($0, forKey: "fast")
+            },
+            live: { [weak self] in Session.wantsLive ? self?.session.live.model.rawValue ?? "" : "" },
+            setLive: { [weak self] in self?.pickLive($0) },
+            editLive: { [weak self] in self?.showLive() },
+            login: SMAppService.mainApp.status == .enabled,
+            setLogin: {
+                let service = SMAppService.mainApp
+                try? $0 ? service.register() : service.unregister()
+                return service.status == .enabled
+            },
+            menuBar: Self.inMenuBar,
+            setMenuBar: { [weak self] in
+                Self.inMenuBar = $0
+                self?.makeMenu()
+            },
+            permissions: { [weak self] in self?.showSetup() }
+        )
     }
-    @objc private func fast() {
-        session.mind.fast.toggle()
-        UserDefaults.standard.set(session.mind.fast, forKey: "fast")
+    private static var inMenuBar: Bool {
+        get { UserDefaults.standard.bool(forKey: "menuBar") }
+        set { UserDefaults.standard.set(newValue, forKey: "menuBar") }
     }
-    @objc private func pickLive(_ item: NSMenuItem) {
-        let model = (item.representedObject as? String).flatMap(Live.Model.init)
+    private func pickLive(_ choice: String) {
+        let model = Live.Model(rawValue: choice)
         session.stop()
         Session.wantsLive = model != nil
         guard let model else { return }
@@ -184,7 +204,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         liveSetup = glassWindow(LiveSetup { [weak self] new in
             if new { Session.wantsLive = true }
             self?.liveSetup?.close()
-            self?.bar.stepBack()
         })
     }
     /// A window of glass in the middle of the screen.
@@ -199,26 +218,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window.isOpaque = false
         window.contentView = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark))
         window.appearance = NSAppearance(named: .darkAqua)
+        // It has to have its size before it can be put in the middle.
+        window.layoutIfNeeded()
+        if let size = window.contentView?.fittingSize { window.setContentSize(size) }
         window.center()
+        var closing: NSObjectProtocol?
+        closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            if let closing { NotificationCenter.default.removeObserver(closing) }
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.closed() } }
+        }
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
         return window
     }
-    @objc private func sounds() { Sounds.shared.on.toggle() }
-    @objc private func login() {
-        let service = SMAppService.mainApp
-        try? service.status == .enabled ? service.unregister() : service.register()
+    /// The keyboard goes to the next of our windows, or back to the app before.
+    private func closed() {
+        if settings?.isVisible == false { settings = nil }
+        if let next = [liveSetup, settings, setup].compactMap({ $0 }).first(where: \.isVisible) { return next.makeKeyAndOrderFront(nil) }
+        bar.stepBack()
     }
     @objc private func quit() { NSApp.terminate(nil) }
 
     @objc private func showSetup() {
         if setup == nil {
             setup = glassWindow(Setup(shortcut: hotkey?.name ?? "the microphone") { [weak self] in
+                DragHelp.shared.close(back: false)
                 self?.setup?.close()
                 self?.session.warm()
                 self?.bar.open()
                 self?.bar.stepBack()
             })
+        }
+        // Out of the way while the card is there, then back to what is still missing.
+        DragHelp.shared.began = { [weak self] in self?.setup?.orderOut(nil) }
+        DragHelp.shared.done = { [weak self] in
+            NSApp.activate()
+            self?.setup?.makeKeyAndOrderFront(nil)
         }
         NSApp.activate()
         setup?.makeKeyAndOrderFront(nil)

@@ -60,7 +60,8 @@ enum Quick {
         // “Open Notes”, but not “open the email from Sam”.
         if let name = words.wholeMatch(of: #/(?:open|launch)(?: up)? ([a-z0-9 ]{2,24})/#)?.output.1 {
             let parts = name.split(separator: " ")
-            guard parts.count <= 3, !["the", "my", "a", "an", "this", "that", "it"].contains(String(parts[0])) else { return nil }
+            // “Open Avela” may go on with “settings”.
+            guard parts.count <= 3, !parts[0].hasPrefix("avela"), !["the", "my", "a", "an", "this", "that", "it"].contains(String(parts[0])) else { return nil }
             var step = Step(action: .open)
             step.text = String(name)
             return step

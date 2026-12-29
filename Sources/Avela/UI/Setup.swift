@@ -18,14 +18,12 @@ struct Setup: View {
             Text("macOS asks for each of these once.")
                 .foregroundStyle(.white.opacity(0.75)).padding(.top, 3).padding(.bottom, 18)
             row("See your screen", "To find the right button", screen) {
-                Eyes.ask()
                 askedForScreen = true
-                open("Privacy_ScreenCapture")
+                DragHelp.shared.show(.screen)
             }
             Divider()
             row("Click and type", "Only when you ask for something", hands) {
-                Hands.ask()
-                open("Privacy_Accessibility")
+                DragHelp.shared.show(.hands)
             }
             Divider()
             row("Hear you", "Speech turns into text on this Mac", mic) {
@@ -36,7 +34,7 @@ struct Setup: View {
                 if askedForScreen, !screen {
                     Text("Allowed your screen? Reopen Avela.").foregroundStyle(.white.opacity(0.75))
                     Spacer()
-                    Button("Reopen", action: reopen)
+                    Button("Reopen", action: Self.reopen)
                         .buttonStyle(.glassProminent).tint(Mark.hue).controlSize(.large)
                 } else {
                     Text("Press \(shortcut) to talk").foregroundStyle(.white.opacity(0.75))
@@ -66,7 +64,7 @@ struct Setup: View {
         }
         .frame(height: 58)
     }
-    private func reopen() {
+    static func reopen() {
         // Waits until this one is gone, or macOS would only bring it forward.
         let task = Process()
         task.executableURL = URL(filePath: "/bin/sh")
