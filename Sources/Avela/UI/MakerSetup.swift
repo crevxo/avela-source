@@ -28,7 +28,7 @@ struct MakerSetup: View {
                 TextField("Address", text: $address, prompt: Text("https://example.com/v1")).textFieldStyle(.roundedBorder).controlSize(.large)
             }
             if maker != .local, maker != .claudeCode {
-                SecureField(saved ? "Key saved. Paste another to replace it" : maker.needsKey ? "API key" : "API key, if it needs one", text: $key)
+                SecureField(saved && sameAddress ? "Key saved. Paste another to replace it" : maker.needsKey ? "API key" : "API key, if it needs one", text: $key)
                     .textFieldStyle(.roundedBorder).controlSize(.large)
             }
             if maker == .claudeCode {
@@ -55,6 +55,8 @@ struct MakerSetup: View {
         .onDisappear { trying?.cancel() }
     }
     private var clean: String { key.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// A key belongs to one server and is never sent to another.
+    private var sameAddress: Bool { !maker.hasOwnAddress || Maker.url(address) == Maker.url(maker.savedAddress) }
     private var about: String {
         switch maker {
         case .claudeCode: "Uses your Claude subscription through Claude Code, without an API key.\n\nAnthropic says other apps should use an API key, not your subscription. It could limit your account for this. To be safe, choose Claude API instead.\n\nPictures of your screen go to Anthropic while Avela works."
@@ -82,13 +84,13 @@ struct MakerSetup: View {
             return
         }
         guard let url = Maker.url(maker.hasOwnAddress ? address : maker.address) else { return problem = "Use an https address, or http for this Mac or your own network." }
-        let clean = clean, maker = maker
+        let clean = clean, maker = maker, old = sameAddress
         trying = Task {
             defer { trying = nil }
             do {
-                try await Keyed(maker, instructions: "", tool: [:], address: url.absoluteString, key: { clean.isEmpty ? maker.key.read() : clean }).warm()
+                try await Keyed(maker, instructions: "", tool: [:], address: url.absoluteString, key: { !clean.isEmpty ? clean : old ? maker.key.read() : nil }).warm()
                 if Task.isCancelled { return }
-                if !clean.isEmpty, !maker.key.save(clean) { return problem = "The key couldn’t be saved in your keychain." }
+                if !clean.isEmpty || !old, !maker.key.save(clean) { return problem = "The key couldn’t be saved in your keychain." }
                 if maker.hasOwnAddress { maker.savedAddress = url.absoluteString }
                 key = ""
                 done(true)

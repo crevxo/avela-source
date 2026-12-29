@@ -14,6 +14,7 @@ final class ClaudeCode: Thinker {
     private let instructions: String
     private let makeWire: (_ model: String, _ instructions: String) throws -> Wire
     private var wire: Wire?
+    private var closed = false
     private var life = 0, asked = 0, pictures = 0
     private var last: (asked: String, answered: String)?
     /// The answer that is being waited for. Only one at a time.
@@ -77,11 +78,12 @@ final class ClaudeCode: Thinker {
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
         (process.standardOutput, process.standardError, process.standardInput) = (output, FileHandle.nullDevice, FileHandle.nullDevice)
         return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
             try process.run()
             let data = await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value
             try Task.checkCancellation()
             return String(decoding: data, as: UTF8.self)
-        } onCancel: { process.terminate() }
+        } onCancel: { if process.isRunning { process.terminate() } }
     }
     nonisolated static func isSignedIn() async throws -> Bool {
         let answer = try await run(["auth", "status"])
@@ -99,6 +101,7 @@ final class ClaudeCode: Thinker {
     func warm() async throws { try start() }
     private func start() throws {
         if wire != nil { return }
+        if closed { throw CancellationError() }
         let wire = try makeWire(model ?? Maker.claudeCode.recommended ?? "", instructions)
         life += 1
         let mine = life
@@ -121,7 +124,7 @@ final class ClaudeCode: Thinker {
         old?.resume(throwing: error)
     }
     func close() {
-        last = nil
+        (last, closed) = (nil, true)
         hangUp(CancellationError())
     }
 

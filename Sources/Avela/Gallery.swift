@@ -61,30 +61,78 @@ final class Gallery {
             NSApp.terminate(nil)
         }
     }
+    /// Avela at work in an email, filling the whole picture.
     private func site(_ path: String, _ back: FloatingPanel, _ screen: NSScreen) async {
-        let agent = host.agent, board = host.board
-        area = CGRect(x: area.midX - 320, y: area.maxY - 360, width: 640, height: 360)
+        let agent = host.agent, visible = screen.visibleFrame
+        area = CGRect(x: visible.midX - 380, y: visible.maxY - 428, width: 760, height: 428)
         back.setFrame(area, display: true)
-        back.contentView = NSHostingView(rootView: MeshGradient(width: 3, height: 3, points: [
-            [0, 0], [0.5, 0], [1, 0], [0, 0.45], [0.62, 0.5], [1, 0.4], [0, 1], [0.45, 1], [1, 1],
-        ], colors: [
-            Color(red: 0.16, green: 0.30, blue: 0.62), Color(red: 0.36, green: 0.55, blue: 0.86), Color(red: 0.55, green: 0.72, blue: 0.93),
-            Color(red: 0.42, green: 0.60, blue: 0.88), Color(red: 0.90, green: 0.84, blue: 0.86), Color(red: 0.96, green: 0.76, blue: 0.66),
-            Color(red: 0.80, green: 0.85, blue: 0.95), Color(red: 0.98, green: 0.86, blue: 0.74), Color(red: 0.95, green: 0.62, blue: 0.50),
-        ]))
+        back.contentView = NSHostingView(rootView: Desk())
         back.orderFrontRegardless()
         host.bar.panel.orderFrontRegardless()
         agent.name("checking your email")
         agent.phase = .acting
-        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: area.minX + x, y: area.maxY - y) }
-        let review = Review()
-        board.show(.init(kind: .note(text: "Before you send it\n✓ Fix the date\n✓ Attach the budget\nAsk Sam about June", background: nil, color: nil, size: nil), at: at(70, 140)), id: "plan", on: screen)
-        board.show(.init(kind: .arrow(CGSize(width: 170, height: 36), CGPoint(x: 0, y: 0), CGPoint(x: 170, y: 36), color: "#1f7cf2"), at: at(272, 190)), id: "arrow", on: screen)
-        await wait(2)
-        review.show(.init(words: "Tab to send", keyOnly: false) { _ in }, at: at(440, 268), below: .zero)
-        await photo(path, 1.6)
+        let top = NSScreen.screens[0].frame.maxY, pointer = Pointer(), review = Review()
+        // The Send button of the window below, from the top left of the screen.
+        let send = CGPoint(x: area.minX + 600, y: top - area.maxY + 374)
+        await pointer.go(to: CGPoint(x: send.x - 90, y: send.y - 60))
+        await pointer.go(to: send)
+        review.show(.init(words: "Tab to send", keyOnly: false) { _ in }, at: CGPoint(x: send.x - 22, y: top - send.y + 6), below: .zero)
+        await photo(path, 1.4)
         review.close()
-        board.close()
+        pointer.leave()
+    }
+    /// An email that is ready to go. All of it is made up.
+    private struct Desk: View {
+        var body: some View {
+            ZStack(alignment: .top) {
+                MeshGradient(width: 3, height: 3, points: [[0, 0], [0.5, 0], [1, 0], [0, 0.5], [0.55, 0.45], [1, 0.5], [0, 1], [0.5, 1], [1, 1]], colors: [
+                    Color(red: 0.07, green: 0.16, blue: 0.40), Color(red: 0.12, green: 0.30, blue: 0.66), Color(red: 0.20, green: 0.44, blue: 0.82),
+                    Color(red: 0.14, green: 0.32, blue: 0.70), Color(red: 0.36, green: 0.62, blue: 0.94), Color(red: 0.48, green: 0.74, blue: 0.97),
+                    Color(red: 0.30, green: 0.54, blue: 0.90), Color(red: 0.60, green: 0.80, blue: 0.98), Color(red: 0.80, green: 0.90, blue: 1.00),
+                ])
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 7) {
+                        ForEach([Color(red: 1, green: 0.37, blue: 0.34), Color(red: 1, green: 0.74, blue: 0.18), Color(red: 0.16, green: 0.79, blue: 0.25)], id: \.self) { Circle().fill($0).frame(width: 11, height: 11) }
+                        Text("New Message").font(.system(size: 13, weight: .semibold)).frame(maxWidth: .infinity).padding(.trailing, 47)
+                    }
+                    .padding(.horizontal, 14).frame(height: 38)
+                    Divider()
+                    line("To", "Sam Ortiz")
+                    line("Subject", "Budget for June")
+                    Text("Hi Sam,\n\nThe June budget is attached. I moved the review to Thursday at 3.\n\nThanks!")
+                        .font(.system(size: 13.5)).lineSpacing(3).padding(16)
+                    HStack(spacing: 7) {
+                        Image(systemName: "tablecells.fill").foregroundStyle(.green)
+                        Text("June budget.xlsx").font(.system(size: 12, weight: .medium))
+                    }
+                    .padding(.horizontal, 10).frame(height: 28).background(.black.opacity(0.06), in: .rect(cornerRadius: 7)).padding(.leading, 16)
+                    Spacer(minLength: 0)
+                    HStack {
+                        Spacer()
+                        Text("Send").font(.system(size: 13, weight: .semibold)).foregroundStyle(.white).frame(width: 72, height: 28).background(Color(red: 0.04, green: 0.48, blue: 1), in: .capsule)
+                    }
+                    .padding(14)
+                }
+                .foregroundStyle(.black)
+                .frame(width: 500, height: 292)
+                .background(.white, in: .rect(cornerRadius: 14))
+                .clipShape(.rect(cornerRadius: 14))
+                .shadow(color: .black.opacity(0.35), radius: 26, y: 14)
+                .padding(.top, 104)
+            }
+            .environment(\.colorScheme, .light)
+        }
+        private func line(_ name: String, _ value: String) -> some View {
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Text(name).foregroundStyle(.black.opacity(0.5))
+                    Text(value)
+                    Spacer()
+                }
+                .font(.system(size: 13)).padding(.horizontal, 16).frame(height: 30)
+                Divider()
+            }
+        }
     }
     private func states(_ path: String, _ screen: NSScreen) async {
         let agent = host.agent, board = host.board

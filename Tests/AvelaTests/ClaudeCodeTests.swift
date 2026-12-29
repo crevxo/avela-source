@@ -52,6 +52,19 @@ struct ClaudeCodeTests {
         #expect(wires.value.count == 2 && wires.value[0].closed)
         #expect((wires.value[1].parts(0).last?["text"] as? String)?.contains("“One”") == true)
     }
+    @Test func onceClosedItStaysClosed() async throws {
+        let count = Box(0)
+        let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in count.value += 1; return FakeClaude([]) })
+        let task = Task { try await mind.ask("One", shot: nil, act: { _ in ("", nil) }, said: { _ in }) }
+        while count.value == 0 { try await Task.sleep(for: .milliseconds(5)) }
+        mind.close()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(count.value == 1)
+        // The window can close before the check has begun.
+        let check = Task { try await ClaudeCode.isSignedIn() }
+        check.cancel()
+        _ = try? await check.value
+    }
     @Test func aRequestTakesNoneOfItsTools() {
         let list = ClaudeCode.arguments("m", "i")
         func after(_ name: String) -> String? { list.firstIndex(of: name).map { list[$0 + 1] } }

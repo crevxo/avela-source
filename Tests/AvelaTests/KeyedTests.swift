@@ -22,7 +22,7 @@ private final class FakeWeb: @unchecked Sendable {
 @MainActor
 struct KeyedTests {
     private static let claudeModels = #"{"data":[{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","capabilities":{"effort":{"supported":true},"image_input":{"supported":true}}},{"id":"claude-sonnet-5-6","display_name":"Claude Sonnet 5.6","capabilities":{"effort":{"supported":true}}},{"id":"claude-old","display_name":"Old","capabilities":{"image_input":{"supported":false}}}]}"#
-    private static let otherModels = #"{"data":[{"id":"models/gemini-9","created":5},{"id":"models/gemini-8","created":4},{"id":"models/gemini-embedding-1"},{"id":"models/gemini-9-flash-image"}]}"#
+    private static let otherModels = #"{"data":[{"id":"models/gemini-9","created":5},{"id":"models/gemini-8","created":4},{"id":"models/gemini-embedding-1"},{"id":"gpt-9-instruct"},{"id":"models/gemini-9-flash-image"}]}"#
     private func shot(_ byte: UInt8) -> Shot { Shot(jpeg: Data([byte]), area: .zero, display: 0, look: 0) }
     private func thinker(_ maker: Maker, _ web: FakeWeb, key: String? = "secret", address: String? = nil) -> Keyed {
         let mind = Keyed(maker, instructions: "rules", tool: Steps.schema, address: address, key: { key }, send: web.send)
@@ -61,7 +61,7 @@ struct KeyedTests {
         func say(_ text: String) -> String { #"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"\#(text)"}}]}"# }
         let web = FakeWeb([
             (200, Self.otherModels),
-            (200, #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":null,"tool_calls":[{"id":"c1","type":"function","extra_content":{"google":{"thought_signature":"sig"}},"function":{"name":"desktop","arguments":"{\"steps\":[{\"action\":\"wait\"}]}"}},{"id":"c2","type":"function","function":{"name":"desktop","arguments":"{}"}}]}}]}"#),
+            (200, #"{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"I will wait","tool_calls":[{"id":"c1","type":"function","extra_content":{"google":{"thought_signature":"sig"}},"function":{"name":"desktop","arguments":"{\"steps\":[{\"action\":\"wait\"}]}"}},{"id":"c2","type":"function","function":{"name":"desktop","arguments":"{}"}}]}}]}"#),
             (200, say("First")), (200, say("Second")),
         ])
         let mind = thinker(.gemini, web), runs = Box(0)
@@ -105,6 +105,23 @@ struct KeyedTests {
         let none = thinker(.claude, FakeWeb([]), key: nil)
         await #expect(throws: Trouble("Add your Claude API key in Avela’s settings.")) { try await none.warm() }
         await #expect(throws: (any Error).self) { try await thinker(.local, FakeWeb([])).warm() }
+    }
+    @Test func onlyWhatItSaysLastIsTheAnswer() async throws {
+        let web = FakeWeb([
+            (200, Self.claudeModels),
+            (200, #"{"stop_reason":"tool_use","content":[{"type":"text","text":"I will open it"},{"type":"tool_use","id":"t1","name":"desktop","input":{}}]}"#),
+            (200, #"{"stop_reason":"end_turn","content":[]}"#),
+        ])
+        let said = Box<[String]>([])
+        #expect(try await thinker(.claude, web).ask("Open it", shot: nil, act: { _ in ("", nil) }, said: { said.value.append($0) }) == "" && said.value.isEmpty)
+    }
+    @Test func modelsThatSeeAreListedWhateverTheyAreCalled() {
+        let list: [JSON] = [["id": "qwen3-vl-8b-instruct"], ["id": "gpt-3.5-turbo-instruct"], ["id": "gpt-9"]]
+        #expect(Maker.local.usable(list).count == 3 && Maker.openAI.usable(list).map(\.id) == ["gpt-9"])
+    }
+    @Test func theChosenOneIsNeverSwappedForAnother() {
+        #expect(Session.thinker(.chatGPT) is Mind && Session.thinker(.claudeCode) is ClaudeCode)
+        for maker in Maker.allCases where maker != .chatGPT && maker != .claudeCode { #expect((Session.thinker(maker) as? Keyed)?.maker == maker) }
     }
     @Test func aBusyServerIsAskedOnceMore() async throws {
         let web = FakeWeb([(529, "{}"), (200, Self.claudeModels)])

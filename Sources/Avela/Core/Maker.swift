@@ -118,8 +118,9 @@ enum Maker: String, CaseIterable, Sendable {
             guard var id = entry["id"] as? String else { return nil }
             if id.hasPrefix("models/") { id = String(id.dropFirst(7)) }
             let has = { (words: [String]) in words.contains { id.lowercased().contains($0) } }
-            if has(["embed", "whisper", "tts", "audio", "realtime", "transcribe", "moderation", "dall-e", "sora", "imagen", "veo", "-live", "-image", "image-", "search-", "instruct"]) { return nil }
-            if self == .openAI, !id.hasPrefix("gpt-"), id.wholeMatch(of: #/o\d.*/#) == nil { return nil }
+            if has(["embed", "whisper", "tts", "audio", "realtime", "transcribe", "moderation", "dall-e", "sora", "imagen", "veo", "-live", "-image", "image-", "search-"]) { return nil }
+            // With OpenAI, “instruct” is an old model for text. Elsewhere it is part of many names.
+            if self == .openAI, !id.hasPrefix("gpt-") && id.wholeMatch(of: #/o\d.*/#) == nil || has(["instruct"]) && self == .openAI { return nil }
             if self == .gemini, !id.hasPrefix("gemini-") { return nil }
             if let kinds = (entry["architecture"] as? JSON)?["input_modalities"] as? [String], !kinds.contains("image") { return nil }
             if let can = entry["supported_parameters"] as? [String], !can.contains("tools") { return nil }

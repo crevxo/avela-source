@@ -108,12 +108,13 @@ final class Keyed: Thinker {
                 try Task.checkCancellation()
                 let turn = try await think(talk, model)
                 try Task.checkCancellation()
-                if !turn.text.isEmpty {
-                    reply = turn.text
-                    said(reply)
-                }
                 talk.append(turn.message)
-                guard !turn.calls.isEmpty else { break }
+                // Words along with an action aren't the answer. The last ones are, even if there are none.
+                reply = turn.text
+                guard !turn.calls.isEmpty else {
+                    if !reply.isEmpty { said(reply) }
+                    break
+                }
                 rounds += 1
                 if rounds > Mind.maxRounds { throw Trouble(Mind.Words.rounds) }
                 var results: [(id: String, note: String, failed: Bool)] = [], new: Shot?

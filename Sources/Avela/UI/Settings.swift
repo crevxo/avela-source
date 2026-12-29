@@ -40,6 +40,8 @@ struct Settings: View {
     @State private var login = false
     @State private var menuBar = false
     @State private var updates = true
+    /// Some copies can't replace themselves.
+    @State private var works = Updater.works
     @State private var newer: String?
     private let look = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -90,10 +92,10 @@ struct Settings: View {
             row("Sounds") { Toggle("Sounds", isOn: Binding { sounds } set: { sounds = $0; Sounds.shared.on = $0 }) }
             row("Open at login") { Toggle("Open at login", isOn: Binding { login } set: { login = desk.setLogin($0) }) }
             row("Show in menu bar") { Toggle("Show in menu bar", isOn: Binding { menuBar } set: { menuBar = $0; desk.setMenuBar($0) }) }
-            row("Automatic updates", newer.map { "Version \($0) is ready" } ?? "Version \(Updater.version)") {
+            if !works { row("Version") { Text(Updater.version).foregroundStyle(.white.opacity(0.75)) } } else { row("Automatic updates", newer.map { "Version \($0) is ready" } ?? "Version \(Updater.version)") {
                 if newer != nil { Button("Update now", action: desk.update).buttonStyle(.bordered) }
                 Toggle("Automatic updates", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
-            }
+            } }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
         }
         // The last row is taller than what is in it.
