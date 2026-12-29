@@ -98,10 +98,11 @@ struct Room {
     private var floor = -60.0
 
     /// `seconds` is how long this sound lasted.
-    mutating func isVoice(_ decibels: Double, seconds: Double) -> Bool {
+    /// `least` is lower for sound that macOS has cleaned, because that is quieter.
+    mutating func isVoice(_ decibels: Double, seconds: Double, least: Double = -50) -> Bool {
         // The floor drops at once and rises slowly, so speech doesn't become the floor.
         floor = max(-75, min(decibels, floor + 1.5 * seconds))
-        return decibels > -50 && decibels > floor + 9
+        return decibels > least && decibels > floor + 9
     }
 }
 
@@ -394,6 +395,9 @@ private final class Microphone: @unchecked Sendable {
     // Behind the lock:
     /// Something other than plain nothing has come from the microphone.
     private var alive = false
+    private var cleaned = false
+    /// The Mac's own sound is left out.
+    var isClean: Bool { lock.withLock { cleaned } }
     private var sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var early: [AVAudioPCMBuffer] = []
     private var levels: [Double] = []
@@ -458,7 +462,7 @@ private final class Microphone: @unchecked Sendable {
     }
     private func open(clean: Bool) throws {
         shut()
-        lock.withLock { alive = false }
+        lock.withLock { (alive, cleaned) = (false, clean) }
         let engine = AVAudioEngine()
         let node = engine.inputNode
         if clean {
@@ -479,7 +483,12 @@ private final class Microphone: @unchecked Sendable {
             // The engine must not be released inside its own notification.
             self?.queue.asyncAfter(deadline: .now() + 0.2) {
                 // Leaving out the Mac's sound changes the setup by itself. It runs on then.
-                if clean, engine.isRunning { return }
+                if clean, engine.isRunning {
+                    // As long as something still comes through.
+                    self?.lock.withLock { self?.alive = false }
+                    self?.watch()
+                    return
+                }
                 self?.reopen(engine)
             }
         }
@@ -710,7 +719,7 @@ final class Ears {
         ticking = Task { [weak self] in
             while !Task.isCancelled {
                 if let loud = microphone.next() {
-                    if room.isVoice(loud, seconds: Microphone.slice) { self?.voiced = .now }
+                    if room.isVoice(loud, seconds: Microphone.slice, least: microphone.isClean ? -60 : -50) { self?.voiced = .now }
                     level(Hearing.level(loud))
                 }
                 self?.check(finished)

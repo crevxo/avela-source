@@ -145,6 +145,14 @@ import Testing
         }
         #expect(throws: (any Error).self) { try step(["action": "click", "x": 1, "y": 1, "effect": "delete", "count": 51]) }
     }
+    @Test func aFlightCrossesEveryScreenOnItsWay() {
+        let main = CGRect(x: 0, y: 0, width: 1710, height: 1107), above = CGRect(x: 402, y: 1107, width: 1920, height: 1080), far = CGRect(x: -2500, y: 0, width: 1920, height: 1080)
+        let dock = CGRect(x: 900, y: 20, width: 33, height: 33), near = CGRect(x: 735, y: 1040, width: 240, height: 35), second = CGRect(x: 1242, y: 2140, width: 240, height: 35)
+        #expect(Flight.crossed([main, above, far], from: dock, to: second) == [main, above] && Flight.crossed([main, far], from: dock, to: near) == [main])
+        #expect(Flight.pace(from: dock, to: near) == 1)
+        let pace = Flight.pace(from: dock, to: second)
+        #expect(pace > 1.1 && pace <= 1.5)
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))

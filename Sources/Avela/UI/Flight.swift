@@ -4,7 +4,7 @@ import SwiftUI
 /// stretches into the bar on its way up, and becomes a drop again going home.
 @MainActor
 final class Flight {
-    private var panel: FloatingPanel?
+    private var panels: [FloatingPanel] = []
     private(set) var isOut = false
     private var turn = 0
     /// When the real bar takes over from the one that flies. Both look the same by
@@ -39,29 +39,52 @@ final class Flight {
         }
     }
 
+    /// A longer way, to the Dock on another screen, takes a little more time.
+    nonisolated static func pace(from a: CGRect, to b: CGRect) -> Double {
+        min(1.5, pow(max(1, hypot(a.midX - b.midX, a.midY - b.midY) / 1200), 0.4))
+    }
+    /// The screens it can be seen on along the way, with room for its size.
+    nonisolated static func crossed(_ screens: [CGRect], from a: CGRect, to b: CGRect) -> [CGRect] {
+        screens.filter { screen in
+            (0...60).contains { i in
+                let part = Double(i) / 60, at = CGPoint(x: a.midX + (b.midX - a.midX) * part, y: a.midY + (b.midY - a.midY) * part)
+                // Its way is a little bent, and the pill hangs below it.
+                return screen.insetBy(dx: -160, dy: -80).contains(at)
+            }
+        }
+    }
+
     private func fly(from slot: CGRect, to bar: CGRect, on screen: NSScreen, up: Bool, _ agent: Agent, drop: Bool, _ carry: @escaping (CGSize, Bool) -> Void) {
         turn += 1
         let mine = turn
-        panel?.close()
+        panels.forEach { $0.close() }
+        panels = []
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             if up { NSApp.applicationIconImage = Self.emptySlot }
             return carry(.zero, true)
         }
-        let panel = FloatingPanel(size: screen.frame.size), start = FlightStart()
-        self.panel = panel
-        panel.level = .flight
-        panel.ignoresMouseEvents = true
-        panel.setFrameOrigin(screen.frame.origin)
-        func inside(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX - screen.frame.minX, y: screen.frame.maxY - r.midY) }
-        let view = NSHostingView(rootView: FlightView(
-            slot: inside(slot), hole: slot.width, bar: inside(bar), size: bar.size, up: up, agent: agent, drop: drop, start: start
-        ))
-        view.sizingOptions = []
-        panel.contentView = view
+        let start = FlightStart(), pace = Self.pace(from: slot, to: bar)
+        func inside(_ r: CGRect, _ frame: CGRect) -> CGPoint { CGPoint(x: r.midX - frame.minX, y: frame.maxY - r.midY) }
+        // One for each screen on the way. A window can be cut off where its screen ends.
+        let panels = Self.crossed(NSScreen.screens.map(\.frame), from: slot, to: bar).map { frame in
+            let panel = FloatingPanel(size: frame.size)
+            panel.level = .flight
+            panel.ignoresMouseEvents = true
+            panel.setFrameOrigin(frame.origin)
+            let view = NSHostingView(rootView: FlightView(
+                slot: inside(slot, frame), hole: slot.width, bar: inside(bar, frame), size: bar.size, up: up, agent: agent, drop: drop, pace: pace, start: start
+            ))
+            view.sizingOptions = []
+            panel.contentView = view
+            return panel
+        }
+        self.panels = panels
         // Glass and light need a moment to appear, so the real one is made now.
         if up { carry(.zero, false) }
-        panel.orderFrontRegardless()
-        panel.displayIfNeeded()
+        for panel in panels {
+            panel.orderFrontRegardless()
+            panel.displayIfNeeded()
+        }
         CATransaction.flush()
         // The drop lies over the icon now, so nobody sees its place get empty. Later it
         // would hold up the flight for a moment.
@@ -69,8 +92,8 @@ final class Flight {
         let began = Date.now
         start.at = began
         Task {
-            func gone() -> Double { Date.now.timeIntervalSince(began) }
-            try? await Task.sleep(for: .seconds((up ? Self.handover : FlightPose.duration(up)) - gone()))
+            func gone() -> Double { Date.now.timeIntervalSince(began) / pace }
+            try? await Task.sleep(for: .seconds(((up ? Self.handover : FlightPose.duration(up)) - gone()) * pace))
             guard mine == turn else { return }
             guard up else {
                 carry(.zero, true)
@@ -78,28 +101,33 @@ final class Flight {
                 try? await Task.sleep(for: .milliseconds(50))
                 await NSAnimationContext.runAnimationGroup {
                     $0.duration = 0.12
-                    panel.animator().alphaValue = 0
+                    for panel in panels { panel.animator().alphaValue = 0 }
                 }
-                if self.panel === panel { self.panel = nil }
-                return panel.close()
+                panels.forEach { $0.close() }
+                if mine == turn { self.panels = [] }
+                return
             }
-            let end = inside(bar)
+            let frame = screen.frame, end = inside(bar, frame)
+            var seen = true
             while mine == turn, gone() < FlightPose.duration(up) {
-                let at = FlightPose(seconds: gone(), up: true, slot: inside(slot), hole: slot.width, bar: end, target: bar.size, drop: drop).at
+                let at = FlightPose(seconds: gone(), up: true, slot: inside(slot, frame), hole: slot.width, bar: end, target: bar.size, drop: drop).at
                 carry(CGSize(width: at.x - end.x, height: end.y - at.y), true)
-                if self.panel === panel {
-                    panel.alphaValue = 0
-                    self.panel = nil
+                if seen {
+                    seen = false
+                    for panel in panels { panel.alphaValue = 0 }
                 }
                 try? await Task.sleep(for: .milliseconds(6))
             }
-            panel.close()
-            if mine == turn { carry(.zero, true) }
+            panels.forEach { $0.close() }
+            if mine == turn {
+                self.panels = []
+                carry(.zero, true)
+            }
         }
     }
 
-    /// Where the drop lies in our Dock icon. On a screen without the Dock, below
-    /// the bottom edge.
+    /// Where the drop lies in our Dock icon, on whichever screen the Dock is. Without
+    /// one, below the bottom edge.
     static func slot(on screen: NSScreen) -> CGRect {
         let edge = CGRect(x: screen.frame.midX - 20, y: screen.frame.minY - 50, width: 40, height: 40)
         guard Hands.allowed, let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return edge }
@@ -119,7 +147,7 @@ final class Flight {
                 // The Dock draws on whole pixels.
                 let point = CGPoint(x: ((at.x + size.width / 2) * 2).rounded(.down) / 2, y: top - at.y - size.height / 2)
                 let wide = min(size.width, size.height) * Slot.share * Slot.drop
-                return screen.frame.insetBy(dx: -40, dy: -40).contains(point)
+                return NSScreen.screens.contains { $0.frame.insetBy(dx: -40, dy: -40).contains(point) }
                     ? CGRect(x: point.x - wide / 2, y: point.y - wide / 2, width: wide, height: wide) : edge
             }
         }
@@ -237,11 +265,12 @@ struct FlightView: View {
     let agent: Agent
     /// The drop with its pill, or the bar.
     let drop: Bool
+    let pace: Double
     let start: FlightStart
 
     var body: some View {
         TimelineView(.animation) { clock in
-            let seconds = start.at.map { clock.date.timeIntervalSince($0) } ?? 0
+            let seconds = start.at.map { clock.date.timeIntervalSince($0) / pace } ?? 0
             let pose = FlightPose(seconds: seconds, up: up, slot: slot, hole: hole, bar: bar, target: size, drop: drop)
             ZStack {
                 if drop {

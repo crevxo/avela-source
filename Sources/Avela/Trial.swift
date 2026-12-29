@@ -487,7 +487,16 @@ final class Trial: NSObject {
     /// Goes out and home once, so the way can be filmed.
     private func flight() async {
         // A plain backdrop, so nothing of the person's is in the film.
-        let screen = NSScreen.screens[0]
+        // --second: from the Dock to another screen and back.
+        let screen = (CommandLine.arguments.contains("--second") ? NSScreen.screens.last : NSScreen.screens.first)!
+        let whole = NSScreen.screens.map(\.frame).reduce(screen.frame) { $0.union($1) }
+        if CommandLine.arguments.contains("--second") {
+            let wall = FloatingPanel(size: whole.size)
+            wall.level = .floating
+            wall.backgroundColor = NSColor(white: 0.13, alpha: 1)
+            wall.setFrameOrigin(whole.origin)
+            wall.orderFrontRegardless()
+        }
         let back = FloatingPanel(size: CGSize(width: 460, height: screen.frame.height))
         back.level = .floating
         back.backgroundColor = NSColor(white: 0.13, alpha: 1)
