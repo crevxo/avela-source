@@ -25,7 +25,8 @@ final class Session {
         warm()
     }
     let live = Live(instructions: Steps.instructions, tool: Steps.schema, key: LiveKey.live.read)
-    private let eyes = Eyes(), hands = Hands(), ears = Ears(), takeover = Takeover()
+    private let eyes = Eyes(), hands = Hands(), ears = Ears()
+    private var takeover: Takeover { hands.takeover }
     private var task: Task<Void, Never>?
     private var turn = 0
     private var voice = false
@@ -38,7 +39,7 @@ final class Session {
     /// The list the AI chooses from by number.
     private var controls: [Control] = []
     /// The person used the Mac since that picture, so it may be out of date.
-    private var touched = false
+    private var touched: Takeover.Act?
     private var refused = 0
     /// Something on the screen moves by itself, such as a video.
     private var moving = false
@@ -127,8 +128,11 @@ final class Session {
         agent.listen = { [weak self] in self?.listen() }
         agent.stop = { [weak self] in self?.stop() }
         agent.tap = { [weak self] in self?.tapped() }
+        // Only Tab or a click on the question ends the mouse wait.
+        review.onApproval = { [takeover] in takeover.answer() }
         takeover.onPerson = { [weak self] act in
-            Task { @MainActor in self?.interrupted(act) }
+            let when = Date.now
+            Task { @MainActor in self?.interrupted(act, at: when) }
         }
         live.spent = { Budget.add($0) }
         live.mayGoOn = { Budget.left }
@@ -464,7 +468,7 @@ final class Session {
                 seen = shot.look
                 picture = Picture(shot)
                 controls = shot.controls
-                touched = false
+                touched = nil
                 refused = 0
                 moving = false
                 restyled = false
@@ -561,13 +565,14 @@ final class Session {
         (undoing, thinks) = (undo, false)
         var step = said
         lately = (said, .now)
-        touched = false
+        touched = nil
         turn += 1
         let mine = turn
         Current.turn = mine
         screen = currentScreen() ?? screen
         // “Click” means where the person points.
-        if [.click, .doubleClick, .rightClick].contains(step.action), step.x == nil {
+        let quick = [.click, .doubleClick, .rightClick].contains(step.action) && step.x == nil
+        if quick {
             let mouse = NSEvent.mouseLocation, frame = screen.frame
             step.x = (mouse.x - frame.minX) / frame.width * 1000
             step.y = (frame.maxY - mouse.y) / frame.height * 1000
@@ -581,7 +586,7 @@ final class Session {
             do {
                 // A click means where the mouse is. Everything else goes to the window in use.
                 if ready.x == nil { await face() }
-                _ = try await perform([ready], mine)
+                _ = try await perform([ready], mine, quick: quick || [.open, .window].contains(ready.action))
                 // Long enough to be read.
                 try await Task.sleep(for: .milliseconds(350))
                 if mine == turn {
@@ -633,10 +638,10 @@ final class Session {
         }
         ask(words, plain: true, undo: last.done)
     }
-    private func note(_ step: Step) {
+    private func note(_ step: Step, for job: Int) {
         guard !undoing, step.action.acts else { return }
         let target = step.control.flatMap { number in controls.first { $0.id == number }?.name } ?? ""
-        trail.add(step, in: NSWorkspace.shared.frontmostApplication?.localizedName ?? "", on: target, for: errand)
+        trail.add(step, in: NSWorkspace.shared.frontmostApplication?.localizedName ?? "", on: target, for: job)
     }
     private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
@@ -657,7 +662,7 @@ final class Session {
         trace?(steps, note)
         return (note + (shot.map { Control.list($0.controls, on: $0.area) } ?? ""), shot)
     }
-    private func perform(_ steps: [Step], _ mine: Int) async throws -> (notes: [String], changed: Bool) {
+    private func perform(_ steps: [Step], _ mine: Int, quick: Bool = false) async throws -> (notes: [String], changed: Bool) {
         // One that is too long doesn't replace a good one.
         if let doing = steps.first?.doing, doing.count <= Agent.longest { agent.name(doing) }
         agent.phase = .acting
@@ -740,8 +745,14 @@ final class Session {
                 changed = true
                 break
             }
-            if touched, refused < 2, step.action != .wait {
+            // Every call costs a round. A fresh picture clears the click.
+            if let touched, refused < (touched == .click ? 8 : 2), step.action != .wait {
                 refused += 1
+                let hands = hands
+                // The next picture is only worth something once they are done, and every one
+                // of them uses some of the plan.
+                if touched == .click { await Task.detached { await hands.rest(stop: { Current.turn != mine }) }.value }
+                try check(mine)
                 notes.append("The person used the Mac in the meantime, so this and what came after it were not done. Look at the new picture and go on.")
                 changed = true
                 break
@@ -749,12 +760,13 @@ final class Session {
             if step.action == .openChat {
                 let url = try chats.link(step.id, step.text)
                 guard try await hands.show(url, stop: { Current.turn != mine }) else { throw Trouble("The Claude app isn't on this Mac, or doesn't open chats.") }
-                note(step)
+                note(step, for: errand)
                 notes.append("The Claude app is in front. Look whether the right chat is open.")
                 changed = true
                 continue
             }
             // A click was chosen on a picture from before that change.
+            var control: Control?
             if let number = step.control {
                 guard let now = await locate(number, area) else {
                     notes.append("Control \(number) isn't there any more, so that click and what came after it were not done. Choose from the new list or picture.")
@@ -762,6 +774,7 @@ final class Session {
                     break
                 }
                 try check(mine)
+                control = now
                 step.x = (now.middle.x - area.minX) / area.width * 1000
                 step.y = (now.middle.y - area.minY) / area.height * 1000
             }
@@ -769,15 +782,16 @@ final class Session {
                 notes.append("The screen changed, so the click and what came after it were not done. Look at the new picture and choose again.")
                 break
             }
-            let hands = hands, step = step
+            let hands = hands, step = step, wanted = control
             // This reads the screen and can wait for a slow app.
-            let (effect, unsure) = await Task.detached {
-                let effect = hands.danger(step, on: area)
-                guard effect == .none, [.click, .doubleClick].contains(step.action), let point = step.point(in: area), hands.target(at: point) == nil else { return (effect, false) }
-                if hands.silent(at: point) { return (effect, true) }
+            let (aim, unsure) = await Task.detached {
+                let aim = hands.danger(step, on: area)
+                guard aim.effect == .none, [.click, .doubleClick].contains(step.action), let point = step.point(in: area), aim.unknown else { return (aim, false) }
+                if hands.silent(at: point) { return (aim, true) }
                 // It answers now, so what it is counts.
                 return (hands.danger(step, on: area), false)
             }.value
+            let effect = aim.effect
             if idle, let point = step.point(in: area) {
                 let start = Date.now
                 let target = await Task.detached { hands.target(at: point) }.value
@@ -810,7 +824,7 @@ final class Session {
                 try check(mine)
                 // The same named button is enough. Without a name, the screen has to look the same.
                 let looksOff = now.target.isEmpty && now.look != before.look && !moving
-                if touched || now.target != before.target || looksOff {
+                if touched != nil || now.target != before.target || looksOff {
                     moving = now.look != before.look
                     notes.append("The screen changed while the person was asked, so that step was not done. Look at the new picture. If it's still right, do it again, and they will be asked again.")
                     changed = true
@@ -822,33 +836,58 @@ final class Session {
                 try check(mine)
                 if step.action != .move { pointer.press() }
             }
-            if let using { used[using, default: 0] += 1 }
-            if granted { grant?.left -= 1 }
-            // One step has one dialog. The next of these steps is a new one.
-            if effect != .none { sealed = confirming ? nil : (effect, Self.front, .now) }
+            let app = Self.front, job = errand
+            func usedYes() {
+                if let using { used[using, default: 0] += 1 }
+                if granted { grant?.left -= 1 }
+            }
+            if effect != .none { sealed = nil }
             if idle {
+                usedYes()
                 notes.append("Rehearsal at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)). Nothing was clicked. Stop here.")
                 break
             }
-            clicked = step.point(in: area) ?? clicked
-            // Before it is done, because it may stop half way.
-            note(step)
-            if step.action.acts, step.action != .window { Windows.justMoved = false }
+            // Typing can stop halfway. A mouse step may still yield without doing anything.
+            let typingNow = step.action == .type || step.action == .press
+            let clicks = takeover.mouse.clicks
+            if typingNow, touched == .click {
+                notes.append("The person clicked before typing began. Nothing was typed. Look again.")
+                changed = true
+                break
+            }
+            if typingNow { note(step, for: job) }
+            // It may be done by the time the person interrupts it.
+            acted = acted || step.action.acts
             stepAside(true)
-            typing = step.action == .type || step.action == .press
+            typing = typingNow
             defer {
                 stepAside(false)
                 typing = false
             }
             // Another step may use the menu, and then it's no surprise that it closes.
             menuAt = nil
-            // From here on it may be done, also when the person interrupts it.
-            acted = acted || step.action.acts
-            if let note = try await Task.detached(operation: {
-                try await hands.perform(step, on: area, sure: effect != .none, stop: { [weak self] in
-                    self == nil || Task.isCancelled || Current.turn != mine
-                })
-            }).value {
+            let work = Task.detached {
+                try await hands.perform(step, on: area, sure: effect != .none, quick: quick, aim: aim, control: wanted,
+                                        clicks: clicks, stop: { Current.turn != mine })
+            }
+            let result: String?
+            do {
+                result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+            } catch let shared as Hands.Shared {
+                try check(mine)
+                notes.append(shared.localizedDescription)
+                changed = true
+                break
+            }
+            // Done, so “undo that” has to know of it, also when they have gone on by now.
+            if !typingNow { note(step, for: job) }
+            try check(mine)
+            // Only a step that happened uses up a yes, or can have a confirmation dialog.
+            usedYes()
+            if effect != .none, !confirming { sealed = (effect, app, .now) }
+            clicked = step.point(in: area) ?? clicked
+            if step.action.acts, step.action != .window { Windows.justMoved = false }
+            if let note = result {
                 notes.append(note)
                 if note.contains(Hands.isOpen) { menuAt = step.point(in: area) }
             }
@@ -891,7 +930,7 @@ final class Session {
     /// steps change nothing anyone can see, so don't wait long for that.
     private func settled() async throws -> Shot {
         let before = seen
-        touched = false
+        touched = nil
         var look = try await eyes.glance(at: screen.display)
         for round in 0..<9 {
             try await Task.sleep(for: .milliseconds(30))
@@ -1186,16 +1225,16 @@ final class Session {
     }
     /// The person used the mouse or keyboard while Avela was at work. Both can go
     /// on side by side, unless they type at the same time. Escape always stops.
-    private func interrupted(_ act: Takeover.Act) {
+    private func interrupted(_ act: Takeover.Act, at when: Date) {
         if act == .key { review.typed = .now }
         guard agent.phase == .acting || agent.phase == .thinking || agent.question != nil || agent.signingIn else { return }
         if act == .escape { return halt() }
-        guard !agent.signingIn, agent.question == nil, Date.now.timeIntervalSince(answered) > 0.5, !Self.overOwnWindow else { return }
+        guard !agent.signingIn, agent.question == nil, when > answered, !Self.overOwnWindow else { return }
         if act == .key, typing {
             halt()
             if !voice { say("Stopped, you were typing") }
         } else {
-            touched = true
+            if touched != .click { touched = act }
         }
     }
     private static var overOwnWindow: Bool {

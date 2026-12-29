@@ -15,6 +15,7 @@ final class Review {
     /// When the person last pressed another key. A Tab in the middle of typing
     /// was meant for what they type in.
     var typed = Date.distantPast
+    var onApproval: () -> Void = {}
 
     /// `spot` is in screen points. Without one it goes below the pill.
     func show(_ question: Agent.Question, at spot: CGPoint?, below: CGPoint) {
@@ -48,6 +49,7 @@ final class Review {
     }
     private func answer(_ yes: Bool) {
         let asked = question
+        if yes, asked != nil { onApproval() }
         close()
         asked?.answer(yes)
     }
