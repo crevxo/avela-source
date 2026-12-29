@@ -5,7 +5,6 @@ import SwiftUI
 struct Bar: View {
     @Bindable var agent: Agent
     @Namespace private var glass
-    @FocusState private var typing: Bool
     @State private var over = false
 
     private let shade = Color.black.opacity(0.42)
@@ -24,7 +23,7 @@ struct Bar: View {
         .overlay(alignment: .top) {
             if drop {
                 Presence(phase: agent.phase, level: { agent.level })
-                    .modifier(Bubble(label: agent.tapLabel, tap: agent.tap))
+                    .modifier(Bubble(label: agent.tapLabel, tap: agent.tap, menu: agent.menu))
                 .transition(.scale(scale: 0.2, anchor: .bottom).combined(with: .opacity))
             }
         }
@@ -49,7 +48,6 @@ struct Bar: View {
                 }
             }
             .textFieldStyle(.plain)
-            .focused($typing)
             .onSubmit(send)
             .accessibilityLabel("Ask Avela")
             if agent.draft.isEmpty {
@@ -66,7 +64,6 @@ struct Bar: View {
         .background(.black.opacity(0.28), in: .capsule)
         .glassEffect(.regular.tint(shade).interactive(), in: .capsule)
         .glassEffectID("words", in: glass)
-        .onReceive(NotificationCenter.default.publisher(for: .focusBar)) { _ in typing = true }
     }
 
     private var barWidth: CGFloat {
@@ -169,10 +166,6 @@ private struct Sweep: ViewModifier {
             content
         }
     }
-}
-
-extension Notification.Name {
-    static let focusBar = Notification.Name("focusBar")
 }
 
 /// Floats over everything, on every Space, without taking the app you're in
@@ -306,9 +299,5 @@ final class BarWindow {
             panel.orderFrontRegardless()
         }
         stepBack()
-    }
-    func focus() {
-        panel.makeKeyAndOrderFront(nil)
-        NotificationCenter.default.post(name: .focusBar, object: nil)
     }
 }

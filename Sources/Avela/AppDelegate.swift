@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Slot.draw(into: CommandLine.arguments[i + 1])
             return NSApp.terminate(nil)
         }
+        agent.menu = { [weak self] in self?.dropMenu() }
         session.currentScreen = { [weak self] in self?.bar.screen }
         session.stepAside = { [weak self] in self?.bar.panel.ignoresMouseEvents = $0 }
         session.letGo = { [weak self] in self?.bar.letGo() }
@@ -103,7 +104,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll), keyEquivalent: "a")
         let main = NSMenu()
         let own = NSMenu()
-        add("Settings…", #selector(showSettings), to: own, key: ",")
+        add("Settings", #selector(showSettings), to: own, key: ",")
         add("Quit Avela", #selector(quit), to: own, key: "q")
         main.addItem(withTitle: "Avela", action: nil, keyEquivalent: "").submenu = own
         main.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
@@ -133,19 +134,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         add(agent.working ? "Stop" : "Talk", #selector(talk), to: menu)
         fill(menu)
         menu.addItem(.separator())
-        add("Settings…", #selector(showSettings), to: menu, key: ",")
+        add("Settings", #selector(showSettings), to: menu, key: ",")
         add("Quit Avela", #selector(quit), to: menu, key: "q")
     }
     /// A right click on the Dock icon. macOS adds Quit itself.
     func applicationDockMenu(_ app: NSApplication) -> NSMenu? {
         let menu = NSMenu()
         fill(menu)
-        menu.addItem(.separator())
-        add("Settings…", #selector(showSettings), to: menu)
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+        add("Settings", #selector(showSettings), to: menu)
+        return menu
+    }
+    /// The same for a right click on the drop, with the Quit that the Dock adds.
+    func dropMenu() -> NSMenu? {
+        let menu = applicationDockMenu(NSApp)
+        menu?.addItem(.separator())
+        if let menu { add("Quit Avela", #selector(quit), to: menu) }
         return menu
     }
     private func fill(_ menu: NSMenu) {
-        add("Type…", #selector(type), to: menu)
         if bar.flight.isOut { add("Put Away", #selector(tuck), to: menu) }
         if !board.cards.isEmpty { add("Clear Notes", #selector(clear), to: menu) }
     }
@@ -153,11 +160,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(withTitle: title, action: action, keyEquivalent: key).target = self
     }
     @objc private func talk() { toggle() }
-    @objc private func type() {
-        bar.open()
-        // Once it has arrived.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in self?.bar.focus() }
-    }
     @objc private func tuck() {
         bar.close()
         session.stop()
@@ -187,7 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.session.mind.fast = $0
                 UserDefaults.standard.set($0, forKey: "fast")
             },
-            live: { [weak self] in Session.wantsLive ? self?.session.live.model.rawValue ?? "" : "" },
+            live: { [weak self] in Session.wantsLive && LiveKey.live.exists ? self?.session.live.model.rawValue ?? "" : "" },
             setLive: { [weak self] in self?.pickLive($0) },
             editLive: { [weak self] in self?.showLive() },
             login: SMAppService.mainApp.status == .enabled,
@@ -231,7 +233,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func pickLive(_ choice: String) {
         let model = Live.Model(rawValue: choice)
         session.stop()
-        Session.wantsLive = model != nil
+        // Not on before it has a key.
+        Session.wantsLive = model != nil && LiveKey.live.exists
         guard let model else { return }
         session.live.model = model
         UserDefaults.standard.set(model.rawValue, forKey: "liveModel")

@@ -112,6 +112,12 @@ import Testing
         let drop = try #require(view.hitTest(view.superview!.convert(middle, from: nil)) as? TouchView)
         // Its corners are outside the circle, and the pill below has its own button.
         #expect(!(view.hitTest(view.superview!.convert(CGPoint(x: middle.x + 21, y: middle.y + 21), from: nil)) is TouchView))
+        // A right click offers what the Dock does.
+        let host = AppDelegate()
+        agent.menu = { host.dropMenu() }
+        drop.offer = agent.menu
+        let names = drop.menu(for: NSEvent())?.items.filter { !$0.isSeparatorItem }.map(\.title)
+        #expect(names == ["Settings", "Quit Avela"] && host.applicationDockMenu(NSApp)?.items.map(\.title) == ["Settings"])
         var taps = 0
         drop.tap = { taps += 1 }
         func mouse(_ kind: NSEvent.EventType, _ x: Double) -> NSEvent {

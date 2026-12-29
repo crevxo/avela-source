@@ -5,6 +5,7 @@ import SwiftUI
 struct Bubble: ViewModifier {
     let label: String
     let tap: () -> Void
+    let menu: () -> NSMenu?
     @State private var pull = CGSize.zero
     @State private var over = false
     @State private var down = false
@@ -21,7 +22,7 @@ struct Bubble: ViewModifier {
             .scaleEffect(swell)
             // Sideways it has room. Below is the pill, above the edge of the screen.
             .offset(x: 20 * give * cos(way.radians), y: 4 * give * sin(way.radians))
-            .overlay { Touch(label: label, tap: tap, over: $over, down: $down, pull: $pull).frame(width: Presence.size, height: Presence.size) }
+            .overlay { Touch(label: label, tap: tap, menu: menu, over: $over, down: $down, pull: $pull).frame(width: Presence.size, height: Presence.size) }
             .animation(.spring(duration: 0.3, bounce: 0.45), value: swell)
             .animation(down ? .interactiveSpring(duration: 0.12) : .spring(duration: 0.55, bounce: 0.6), value: pull)
     }
@@ -31,12 +32,14 @@ struct Bubble: ViewModifier {
 private struct Touch: NSViewRepresentable {
     let label: String
     let tap: () -> Void
+    let menu: () -> NSMenu?
     @Binding var over: Bool
     @Binding var down: Bool
     @Binding var pull: CGSize
     func makeNSView(context: Context) -> TouchView { TouchView() }
     func updateNSView(_ view: TouchView, context: Context) {
         view.tap = tap
+        view.offer = menu
         view.changed = { (over, down, pull) = ($0, $1, $2) }
         view.toolTip = label
         view.setAccessibilityElement(true)
@@ -46,6 +49,7 @@ private struct Touch: NSViewRepresentable {
 }
 final class TouchView: NSView {
     var tap: () -> Void = {}
+    var offer: () -> NSMenu? = { nil }
     var changed: (_ over: Bool, _ down: Bool, _ pull: CGSize) -> Void = { _, _, _ in }
     private var from: CGPoint?, moved = false, over = false
 
@@ -64,7 +68,11 @@ final class TouchView: NSView {
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
     override func mouseEntered(with event: NSEvent) { over = true; tell(.zero) }
     override func mouseExited(with event: NSEvent) { over = false; tell(.zero) }
+    /// For a right click.
+    override func menu(for event: NSEvent) -> NSMenu? { offer() }
     override func mouseDown(with event: NSEvent) {
+        // The other way to right click.
+        if event.modifierFlags.contains(.control), let menu = offer() { return NSMenu.popUpContextMenu(menu, with: event, for: self) }
         (from, moved) = (event.locationInWindow, false)
         tell(.zero)
     }

@@ -39,6 +39,8 @@ final class Agent {
     @ObservationIgnored var stop: () -> Void = {}
     /// A click on the drop.
     @ObservationIgnored var tap: () -> Void = {}
+    /// What a right click on it offers.
+    @ObservationIgnored var menu: () -> NSMenu? = { nil }
     var tapLabel: String {
         switch phase {
         case .thinking, .acting: "Interrupt and talk"

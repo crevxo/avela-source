@@ -12,7 +12,7 @@ struct LiveSetup: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Live").font(.system(size: 24, weight: .bold))
-            Text("Reacts while you’re still talking. OpenAI charges your API key for it, apart from the AI you chose. While you use it, your voice and pictures of your screen go to OpenAI.")
+            Text("Optional. Avela works without it. Live reacts while you’re still talking, and OpenAI charges your API key for it, even if you have a ChatGPT plan. While you use it, your voice and pictures of your screen go to OpenAI.")
                 .foregroundStyle(.white.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
             SecureField(saved ? "Key saved. Paste another to replace it" : "OpenAI API key", text: $key).textFieldStyle(.roundedBorder).controlSize(.large)
             HStack {
