@@ -414,6 +414,12 @@ final class Mind {
         busy = false
     }
 
+    /// Only account and model metadata. Settings never starts a conversation.
+    func listModels() async throws -> [(id: String, name: String)] {
+        _ = try await connected()
+        return models
+    }
+
     private func connected() async throws -> Link {
         if let link, link.alive { return link }
         let link = Link(try makeWire())

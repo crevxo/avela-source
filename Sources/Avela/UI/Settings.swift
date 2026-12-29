@@ -106,6 +106,9 @@ struct Settings: View {
                 row("Use ChatGPT at Claude’s limit", "Shares the request and screen with ChatGPT") {
                     Toggle("Use ChatGPT at Claude’s limit", isOn: Binding { fallback } set: { fallback = $0; desk.setFallback($0) })
                 }
+                if fallback {
+                    row("Fallback model", "ChatGPT plan") { FallbackPicker() }
+                }
                 row("Start before I finish", "Faster, but uses more of your plan") {
                     Toggle("Start before I finish", isOn: Binding { early } set: { early = $0; ClaudeCode.startsEarly = $0 })
                 }
@@ -202,4 +205,41 @@ extension View {
     /// All windows have the same width, and the same margin on every side. They are
     /// as tall as what is in them.
     func windowMargins() -> some View { padding(32).frame(width: windowWidth).fixedSize() }
+}
+
+private struct FallbackPicker: View {
+    @AppStorage(ClaudeCode.fallbackModelKey) private var choice = ""
+    @State private var models: [(id: String, name: String)] = []
+    @State private var problem: String?
+    @State private var attempt = 0
+
+    var body: some View {
+        HStack {
+            if let problem {
+                Button("Retry") { attempt += 1 }.help(problem)
+            }
+            Picker("Fallback model", selection: $choice) {
+                Text("ChatGPT default").tag("")
+                if !choice.isEmpty && !models.contains(where: { $0.id == choice }) {
+                    Text(models.isEmpty ? choice : "Unavailable (\(choice))").tag(choice)
+                }
+                ForEach(models, id: \.id) { Text($0.name).tag($0.id) }
+            }
+            .frame(width: problem == nil ? 219 : 164)
+            .disabled(models.isEmpty && choice.isEmpty)
+        }
+        .task(id: attempt) {
+            problem = nil
+            let client = Mind(instructions: "", tool: [:])
+            defer { client.close() }
+            do {
+                let list = try await client.listModels()
+                try Task.checkCancellation()
+                models = list
+                if list.isEmpty { problem = "No compatible ChatGPT models available." }
+            } catch {
+                if !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
 }

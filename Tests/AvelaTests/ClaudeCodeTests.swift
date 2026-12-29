@@ -107,6 +107,24 @@ struct ClaudeCodeTests {
         next.close()
     }
 
+    @Test func fallbackUsesItsOwnModel() async throws {
+        let name = UUID().uuidString
+        let store = UserDefaults(suiteName: name)!
+        defer { store.removePersistentDomain(forName: name) }
+        store.set(true, forKey: "claudeToChatGPT")
+        store.set("backup-model", forKey: ClaudeCode.fallbackModelKey)
+        let primary = FakeClaude(["Usage limit"])
+        primary.error = true
+        let mind = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in primary })
+        let plan = ClaudeCode(instructions: "", tool: [:], model: nil, wire: { _, _ in FakeClaude(["OK"]) })
+        mind.makeBackup = { plan }
+        mind.restoreFallback(from: store)
+        let original = mind.model
+        _ = try await mind.ask("Test", shot: nil, act: { _ in ("", nil) }, said: { _ in })
+        #expect(plan.model == "backup-model" && mind.model == original)
+        mind.close()
+    }
+
     @Test func structuredRejectionWithoutLimitText() async throws {
         let wire = FakeClaude(["Request failed"])
         wire.error = true

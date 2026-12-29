@@ -141,6 +141,13 @@ final class MindTests: XCTestCase {
         Shot(jpeg: Data([1, 2, 3]), area: .zero, display: 0, look: look)
     }
 
+    func testFallbackPickerDoesNotStartAThread() async throws {
+        let options = try await mind.listModels()
+        XCTAssertEqual(options.map(\.id), ["gpt-6.3-astra", "gpt-6.1-terra"])
+        XCTAssertTrue(server.requests("thread/start").isEmpty)
+        XCTAssertTrue(server.requests("turn/start").isEmpty)
+    }
+
     func testHandshake() async throws {
         try await mind.warm()
         // The three in the middle are asked at the same time, in any order.

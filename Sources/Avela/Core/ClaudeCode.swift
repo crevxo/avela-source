@@ -18,6 +18,8 @@ final class ClaudeCode: Thinker {
     private var retryAt: Date?
     private var reportedReset: Date?
     private var defaults: UserDefaults?
+    static let fallbackModelKey = "claudeFallbackChatGPTModel"
+    private var backupChoice: String?
     private static let retryKey = "claudeFallbackRetryAt"
 
     func restoreFallback(from store: UserDefaults) {
@@ -239,8 +241,17 @@ final class ClaudeCode: Thinker {
                 }
             }
         }
+        let choice = defaults?.string(forKey: Self.fallbackModelKey) ?? ""
+        if let previous = backup, backupChoice != choice {
+            previous.close()
+            backup = nil
+        }
         let plan = backup ?? makeBackup()
-        backup = plan
+        if backup == nil {
+            plan.model = choice.isEmpty ? Maker.chatGPT.savedModel : choice
+            backupChoice = choice
+            backup = plan
+        }
         plan.fast = fast
         return try await plan.ask(text, shot: shot, act: act, said: said)
     }
