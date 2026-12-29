@@ -28,6 +28,8 @@ struct Drawing: Equatable {
 final class Card {
     var drawing: Drawing
     var over = false
+    /// The mouse is on the round button.
+    var near = false
     var leaving = false
     @ObservationIgnored let panel = FloatingPanel(size: CGSize(width: 40, height: 40))
     /// The close button, in screen points.
@@ -166,6 +168,7 @@ final class Board {
                 far < 14 || card.panel.frame.insetBy(dx: Self.margin, dy: Self.margin).contains(mouse)
             }
             if card.over != over { card.over = over }
+            if card.near != (over && far < 13) { card.near = over && far < 13 }
             // A picture opens with a click.
             let opens = if case .picture = card.drawing.kind { true } else { false }
             let through = !(over && (opens || far < 13))
@@ -193,7 +196,7 @@ private struct CardView: View {
                         .frame(width: 20, height: 20)
                         .background(Color(white: 0.62), in: .circle)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(Springy(grows: 1.25, over: card.near))
                 .accessibilityLabel("Close")
                 .position(knob)
                 .opacity(card.over && !card.leaving ? 1 : 0)

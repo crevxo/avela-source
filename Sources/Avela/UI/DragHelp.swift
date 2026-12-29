@@ -247,7 +247,7 @@ struct DragHelpView: View {
                 Image(systemName: "xmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white.opacity(0.7))
                     .frame(width: 26, height: 26).contentShape(.circle)
             }
-            .buttonStyle(.plain).accessibilityLabel("Close")
+            .buttonStyle(Springy()).accessibilityLabel("Close")
         }
         .padding(12)
         .environment(\.colorScheme, .dark)

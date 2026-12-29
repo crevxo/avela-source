@@ -44,11 +44,10 @@ struct Bar: View {
         Button(action: agent.close) {
             Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
                 .frame(width: 22, height: 22)
-                .background(Color(white: 0.24), in: .circle)
-                .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.7))
+                .background(Color(white: 0.3), in: .circle)
                 .contentShape(.circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Springy(grows: 1.25))
         .help("Put away")
         .accessibilityLabel("Put away")
         .opacity(over ? 1 : 0)
@@ -134,14 +133,14 @@ struct Bar: View {
                 .background(filled ? Mark.hue : .clear, in: .circle)
                 .contentShape(.circle)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(Springy())
         .help(name)
         .accessibilityLabel(name)
     }
 }
 
 /// Whether the mouse is here. SwiftUI only tells that in a window that is in use.
-private struct Nearby: NSViewRepresentable {
+struct Nearby: NSViewRepresentable {
     @Binding var over: Bool
     func makeNSView(context: Context) -> NearbyView { NearbyView() }
     func updateNSView(_ view: NearbyView, context: Context) { view.changed = { over = $0 } }
@@ -189,7 +188,7 @@ struct Pill: View {
                     .frame(width: 16, height: 16)
                     .contentShape(.circle.inset(by: -6))
             }
-            .buttonStyle(.plain)
+            .buttonStyle(Springy())
             .help("Stop")
             .accessibilityLabel("Stop")
         }
