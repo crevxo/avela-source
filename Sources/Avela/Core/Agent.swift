@@ -8,7 +8,7 @@ final class Agent {
     /// A copy that stays as it is while the other goes on.
     init(like other: Agent) {
         (phase, title, signingIn, question) = (other.phase, other.title, other.signingIn, other.question)
-        (hint, draft) = (other.hint, other.draft)
+        draft = other.draft
     }
     enum Phase { case idle, connecting, listening, thinking, acting, paused }
 
@@ -17,8 +17,6 @@ final class Agent {
     var title = ""
     /// What has been heard so far.
     var heard = ""
-    /// A short line in the bar when something needs saying, such as a problem.
-    var hint = ""
     var draft = ""
     var signingIn = false
     /// Something only the person can decide, before it happens.
@@ -65,10 +63,16 @@ final class Agent {
     /// The pill holds a few words, not a sentence. A long request says “Working”
     /// until the AI has a short name for it.
     static let longest = 34
+    /// Something said to the person belongs in the box below, not in the pill.
+    nonisolated static func isMessage(_ line: String) -> Bool {
+        let first = line.lowercased().replacing("’", with: "'").prefix { !$0.isWhitespace }
+        return ["i", "i'm", "i'll", "i've", "i'd", "you", "your", "you're", "it", "it's", "there", "there's", "sorry", "sure", "done", "okay", "ok", "yes", "no"].contains(String(first))
+            || line.hasSuffix("?") || line.hasSuffix(".") || line.hasSuffix("!")
+    }
     func name(_ text: String) {
         let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         guard let first = line.first else { return }
-        guard line.count <= Self.longest else { return title = "" }
+        guard line.count <= Self.longest, !Self.isMessage(line) else { return title = "" }
         title = first.uppercased() + line.dropFirst()
     }
 }

@@ -162,7 +162,6 @@ final class Session {
         restWhenQuiet()
         listens += 1
         let mine = listens
-        agent.hint = ""
         agent.heard = ""
         agent.phase = .connecting
         takeover.start()
@@ -344,7 +343,6 @@ final class Session {
         // A guess isn't what they said yet.
         asked = guessed ? "" : text
         acted = false
-        agent.hint = ""
         early = guessed ? text : nil
         if !guessed { confirm(text) }
         screen = currentScreen() ?? screen
@@ -455,7 +453,6 @@ final class Session {
             step.y = (frame.maxY - mouse.y) / frame.height * 1000
         }
         letGo()
-        agent.hint = ""
         agent.name(Self.name(of: said))
         agent.phase = .acting
         takeover.start()
@@ -889,15 +886,20 @@ final class Session {
         guard let window = NSApp.window(withWindowNumber: number) else { return false }
         return !window.ignoresMouseEvents && NSEvent.pressedMouseButtons != 0
     }
+    /// Tells the person something that is only worth a moment. It is written in the
+    /// box like an answer. The bar and the pill never hold a message.
     private func say(_ words: String) {
-        // The bar holds one line. Anything longer goes where it can wrap.
-        if words.count > 44 { return show(words) }
-        agent.hint = words
+        show(words)
+        told = words
         Task {
-            try? await Task.sleep(for: .seconds(4))
-            if agent.hint == words { agent.hint = "" }
+            try? await Task.sleep(for: .seconds(6))
+            // Unless something else has been written since.
+            guard told == words, case .note(words, _, _, _)? = board.cards["answer"]?.drawing.kind else { return }
+            told = nil
+            board.close("answer")
         }
     }
+    private var told: String?
     func close() {
         stop()
         mind.close()

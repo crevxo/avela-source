@@ -137,6 +137,16 @@ import Testing
         #expect(Quick.step("uh scroll down").map(Session.name(of:)) ?? "Scrolling" == "Scrolling")
         #expect(["scroll down", "new tab", "open notes", "type hello", "click", "other screen"].compactMap { Quick.step($0).map(Session.name(of:)) } == ["Scrolling", "Working", "Opening Notes", "Typing", "Clicking", "Moving the window"])
     }
+    @Test func messagesNeverGoInThePill() {
+        let agent = Agent()
+        agent.phase = .acting
+        for words in ["I can't click that", "You need to sign in", "Which one?", "It's open.", "Done", "I’m on it"] {
+            agent.name(words)
+            #expect(agent.label == "Working", "\(words)")
+        }
+        agent.name("opening the school profile")
+        #expect(agent.label == "Opening the school profile")
+    }
     @Test func aWindowKeepsItsSpotOnTheOtherScreen() {
         let a = CGRect(x: 0, y: 34, width: 1710, height: 988), b = CGRect(x: 402, y: -1080, width: 1920, height: 1080)
         // As far across as before, a whole one stays whole, and nothing sticks out.
@@ -187,7 +197,7 @@ import Testing
     @Test func flightFitsTheDropAndLongDrafts() {
         let agent = Agent()
         #expect(Bar.width(of: agent) == 240)
-        agent.hint = String(repeating: "long hint ", count: 12)
+        agent.draft = String(repeating: "long words ", count: 12)
         #expect(Bar.width(of: agent) == 440)
         agent.draft = "Hello"
         #expect(Bar.width(of: agent) == 240)

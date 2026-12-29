@@ -60,7 +60,7 @@ struct Bar: View {
         let agent: Agent
         var body: some View {
             HStack(spacing: 6) {
-                Text(agent.draft.isEmpty ? agent.hint.isEmpty ? "Control computer" : agent.hint : agent.draft).lineLimit(1)
+                Text(agent.draft.isEmpty ? "Control computer" : agent.draft).lineLimit(1)
                 Spacer(minLength: 0)
                 Image(systemName: agent.draft.isEmpty ? "mic" : "arrow.up").font(.system(size: 13, weight: .medium)).frame(width: 24, height: 24)
                     .background(agent.draft.isEmpty ? .clear : Mark.hue, in: .circle)
@@ -83,7 +83,7 @@ struct Bar: View {
             .background(alignment: .leading) {
                 // macOS would dim a placeholder of its own.
                 if agent.draft.isEmpty {
-                    Text(agent.hint.isEmpty ? "Control computer" : agent.hint).fixedSize().allowsHitTesting(false)
+                    Text("Control computer").fixedSize().allowsHitTesting(false)
                 }
             }
             .textFieldStyle(.plain)
@@ -110,8 +110,7 @@ struct Bar: View {
     static let height: CGFloat = 35
     private var barWidth: CGFloat { Self.width(of: agent) }
     static func width(of agent: Agent) -> CGFloat {
-        let words = agent.draft.isEmpty ? agent.hint : agent.draft
-        return max(240, min(440, width(words, 13) + 64))
+        return max(240, min(440, width(agent.draft, 13) + 64))
     }
     static func width(_ text: String, _ size: CGFloat) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width) + 2
@@ -273,15 +272,22 @@ final class BarWindow {
         self.agent = agent
         panel.takesKeys = true
         flight.words = agent
+        Flight.prepare()
         let view = NSHostingView(rootView: Bar(agent: agent))
         view.sizingOptions = []
         panel.contentView = view
     }
     let flight = Flight()
+    /// Where the window belongs, and how far from there it is while it comes in.
+    private var home = CGPoint.zero, shift = CGSize.zero
+    private func settle() {
+        let at = CGPoint(x: home.x + shift.width, y: home.y + shift.height)
+        if panel.frame.origin != at { panel.setFrameOrigin(at) }
+    }
     /// Where the bar rests, in screen points.
     private var place: CGRect {
         let width = Bar.width(of: agent)
-        return CGRect(x: panel.frame.midX - width / 2, y: panel.frame.maxY - Bar.top - Bar.height, width: width, height: Bar.height)
+        return CGRect(x: home.x + panel.frame.width / 2 - width / 2, y: home.y + panel.frame.height - Bar.top - Bar.height, width: width, height: Bar.height)
     }
     /// The app that was in front before ours, which gets the keyboard back.
     private var before: NSRunningApplication?
@@ -296,14 +302,18 @@ final class BarWindow {
         guard !flight.isOut else { return }
         follow(mouse)
         guard let screen else { return }
-        panel.orderOut(nil)
-        flight.out(to: asDrop ? dropPlace : place, on: screen, with: asDrop ? agent : nil) { [weak self] in
+        flight.out(to: asDrop ? dropPlace : place, on: screen, with: asDrop ? agent : nil) { [weak self] off, seen in
             guard let self, flight.isOut else { return }
-            panel.orderFrontRegardless()
+            shift = off
+            settle()
+            // Not quite nothing, or it wouldn't be drawn.
+            panel.alphaValue = seen ? 1 : 0.01
+            panel.ignoresMouseEvents = !seen
+            if !panel.isVisible { panel.orderFrontRegardless() }
         }
     }
     private var dropPlace: CGRect {
-        CGRect(x: panel.frame.midX - Presence.size / 2, y: panel.frame.maxY - Bar.top - Presence.size, width: Presence.size, height: Presence.size)
+        CGRect(x: home.x + (panel.frame.width - Presence.size) / 2, y: home.y + panel.frame.height - Bar.top - Presence.size, width: Presence.size, height: Presence.size)
     }
     /// Goes back into it. Call this before the work is stopped, while it still
     /// shows whether it is the drop or the bar.
@@ -313,7 +323,10 @@ final class BarWindow {
         flight.home(from: drop ? dropPlace : place, on: screen, with: drop ? agent : nil)
         // Once the one that flies is there, or for a moment there would be none.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.014) { [weak self] in
-            if let self, !flight.isOut { panel.orderOut(nil) }
+            guard let self, !flight.isOut else { return }
+            panel.orderOut(nil)
+            shift = .zero
+            settle()
         }
     }
     /// A click in the Dock puts us in front. Step back at once, or typing would
@@ -359,7 +372,8 @@ final class BarWindow {
         else { return }
         screen = next
         let area = next.visibleFrame
-        panel.setFrameOrigin(CGPoint(x: area.midX - panel.frame.width / 2 + Self.aside, y: area.maxY + Bar.roof - panel.frame.height))
+        home = CGPoint(x: area.midX - panel.frame.width / 2 + Self.aside, y: area.maxY + Bar.roof - panel.frame.height)
+        settle()
         moved(next)
     }
     /// Gives the keyboard back to the app you were in, or the AI's typing would

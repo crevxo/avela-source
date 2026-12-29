@@ -98,7 +98,7 @@ enum Steps {
         "doing": [
             "type": "string",
             "description": """
-                Only on the first step. The task in 2-4 words in the user's language, at most 30 characters, \
+                Only on the first step. A name for the task, never a message to the person: the task in 2-4 words in the user's language, at most 30 characters, \
                 such as Closing unrelated tabs or Swiss clock ideas. Keep it the same until the task changes.
                 """,
         ],

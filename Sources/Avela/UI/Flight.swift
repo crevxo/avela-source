@@ -7,38 +7,46 @@ final class Flight {
     private var panel: FloatingPanel?
     private(set) var isOut = false
     private var turn = 0
-    /// How long the drop lies still over the icon while the Dock changes it below.
-    private static let rest = 0.06
+    /// When the real bar takes over from the one that flies. Both look the same by
+    /// then and still move, so nobody sees one being swapped for the other.
+    static let handover = 0.25
+
+    /// Makes the pictures ahead of time. In the middle of a flight that would hold it up.
+    static func prepare() {
+        _ = (ball, emptySlot, Renderer.make())
+        // The first change of the icon takes much longer than the ones after it.
+        NSApp.applicationIconImage = NSApp.applicationIconImage
+        NSApp.applicationIconImage = nil
+    }
+
 
     /// Whose words the bar shows on its way.
     weak var words: Agent?
 
-    /// Leaves from the Dock icon. `landed` is when the real bar takes over. With an
-    /// agent it is the drop, and its pill comes along.
-    func out(to bar: CGRect, on screen: NSScreen, with agent: Agent? = nil, landed: @escaping () -> Void) {
+    /// Leaves from the Dock icon. With an agent it is the drop, and its pill comes
+    /// along. `carry` moves the real bar for the last part: how far it still is from
+    /// its place, and whether it can be seen yet.
+    func out(to bar: CGRect, on screen: NSScreen, with agent: Agent? = nil, carry: @escaping (_ off: CGSize, _ seen: Bool) -> Void) {
         isOut = true
-        fly(from: Self.slot(on: screen), to: bar, on: screen, up: true, agent ?? words ?? Agent(), drop: agent != nil, landed)
-        let mine = turn, empty = Self.emptySlot
-        Task {
-            // Once the drop lies over the icon, or its place would flash empty.
-            try? await Task.sleep(for: .milliseconds(25))
-            if mine == turn { NSApp.applicationIconImage = empty }
-        }
+        fly(from: Self.slot(on: screen), to: bar, on: screen, up: true, agent ?? words ?? Agent(), drop: agent != nil, carry)
     }
     func home(from bar: CGRect, on screen: NSScreen, with agent: Agent? = nil) {
         isOut = false
         // What it says now. The work is over by the time it gets there.
         let still = (agent ?? words).map { Agent(like: $0) } ?? Agent()
-        fly(from: Self.slot(on: screen), to: bar, on: screen, up: false, still, drop: agent != nil) {
+        fly(from: Self.slot(on: screen), to: bar, on: screen, up: false, still, drop: agent != nil) { _, _ in
             NSApp.applicationIconImage = nil
         }
     }
 
-    private func fly(from slot: CGRect, to bar: CGRect, on screen: NSScreen, up: Bool, _ agent: Agent, drop: Bool, _ landed: @escaping () -> Void) {
+    private func fly(from slot: CGRect, to bar: CGRect, on screen: NSScreen, up: Bool, _ agent: Agent, drop: Bool, _ carry: @escaping (CGSize, Bool) -> Void) {
         turn += 1
         let mine = turn
         panel?.close()
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return landed() }
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            if up { NSApp.applicationIconImage = Self.emptySlot }
+            return carry(.zero, true)
+        }
         let panel = FloatingPanel(size: screen.frame.size), start = FlightStart()
         self.panel = panel
         panel.level = .flight
@@ -50,23 +58,43 @@ final class Flight {
         ))
         view.sizingOptions = []
         panel.contentView = view
+        // Glass and light need a moment to appear, so the real one is made now.
+        if up { carry(.zero, false) }
         panel.orderFrontRegardless()
         panel.displayIfNeeded()
-        let began = Date.now + (up ? Self.rest : 0)
+        CATransaction.flush()
+        // The drop lies over the icon now, so nobody sees its place get empty. Later it
+        // would hold up the flight for a moment.
+        if up { NSApp.applicationIconImage = Self.emptySlot }
+        let began = Date.now
         start.at = began
         Task {
-            try? await Task.sleep(for: .seconds(began.timeIntervalSinceNow + FlightPose.duration(up)))
+            func gone() -> Double { Date.now.timeIntervalSince(began) }
+            try? await Task.sleep(for: .seconds((up ? Self.handover : FlightPose.duration(up)) - gone()))
             guard mine == turn else { return }
-            landed()
-            // The bar is there before this one goes, so nothing flickers.
-            try? await Task.sleep(for: .milliseconds(up ? 30 : 50))
-            // The real one takes over from the one that flew.
-            await NSAnimationContext.runAnimationGroup {
-                $0.duration = 0.12
-                panel.animator().alphaValue = 0
+            guard up else {
+                carry(.zero, true)
+                // The drop in the icon takes over from the one that flew.
+                try? await Task.sleep(for: .milliseconds(50))
+                await NSAnimationContext.runAnimationGroup {
+                    $0.duration = 0.12
+                    panel.animator().alphaValue = 0
+                }
+                if self.panel === panel { self.panel = nil }
+                return panel.close()
             }
-            if self.panel === panel { self.panel = nil }
+            let end = inside(bar)
+            while mine == turn, gone() < FlightPose.duration(up) {
+                let at = FlightPose(seconds: gone(), up: true, slot: inside(slot), hole: slot.width, bar: end, target: bar.size, drop: drop).at
+                carry(CGSize(width: at.x - end.x, height: end.y - at.y), true)
+                if self.panel === panel {
+                    panel.alphaValue = 0
+                    self.panel = nil
+                }
+                try? await Task.sleep(for: .milliseconds(6))
+            }
             panel.close()
+            if mine == turn { carry(.zero, true) }
         }
     }
 
@@ -101,7 +129,7 @@ final class Flight {
     /// The icon while the drop is out: its place is empty.
     private static let emptySlot: NSImage? = {
         let renderer = ImageRenderer(content: Slot.empty(1024))
-        renderer.scale = 0.5
+        renderer.scale = 0.25
         return renderer.nsImage
     }()
     /// The drop as it is in the icon, down to the light in it.
