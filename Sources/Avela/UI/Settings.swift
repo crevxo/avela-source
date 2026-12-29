@@ -46,10 +46,10 @@ struct Settings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 12)
-            row("AI") {
+            row("AI", maker == .chatGPT ? "No key needed" : nil) {
                 if maker != .chatGPT { Button(maker.hasOwnAddress ? "Address…" : "Key…", action: desk.editMaker).buttonStyle(.bordered) }
                 Picker("AI", selection: Binding { maker } set: { desk.pickMaker($0); refresh() }) {
-                    ForEach(Maker.allCases, id: \.self) { Text($0.name).tag($0) }
+                    ForEach(Maker.allCases, id: \.self) { Text($0 == .chatGPT ? "\($0.name) (Recommended)" : $0.name).tag($0) }
                 }
             }
             row("Model") {

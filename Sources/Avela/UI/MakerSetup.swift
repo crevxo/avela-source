@@ -46,7 +46,8 @@ struct MakerSetup: View {
         switch maker {
         case .local: "Works with Ollama and LM Studio. Pictures of your screen stay on this Mac. Choose a model that can see images and use tools."
         case .other: "Any service that works with the OpenAI chat API. Pictures of your screen go there while Avela works."
-        default: "\(maker.name) charges your API key. Pictures of your screen go there while Avela works."
+        case .claude: "Claude needs an API key, which is billed separately from a Claude subscription. Anthropic doesn’t let other apps use your subscription. Your ChatGPT plan is easier to set up, because it needs no key.\n\nPictures of your screen go to Anthropic while Avela works."
+        default: "\(maker.name) charges your API key. Your ChatGPT plan is easier to set up, because it needs no key.\n\nPictures of your screen go to \(maker.name) while Avela works."
         }
     }
     /// Only kept once it works, so a wrong key never replaces a good one.
