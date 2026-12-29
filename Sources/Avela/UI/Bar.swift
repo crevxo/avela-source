@@ -37,6 +37,10 @@ struct Bar: View {
         .animation(.spring(duration: 0.42, bounce: 0.18), value: drop)
         .animation(.smooth(duration: 0.25), value: agent.label)
         .environment(\.colorScheme, .dark)
+        // Glass looks different in a window that is in use. The bar hardly ever is, so it
+        // looks the way it does then all the time, also while somebody types in it.
+        .environment(\.appearsActive, false)
+        .environment(\.controlActiveState, .inactive)
     }
 
     /// On the corner, while the mouse is at the bar.
@@ -103,7 +107,7 @@ struct Bar: View {
         .padding(.trailing, 6)
         .frame(width: barWidth, height: Self.height)
         .background(.black.opacity(0.28), in: .capsule)
-        .glassEffect(.regular.tint(shade).interactive(), in: .capsule)
+        .glassEffect(.regular.tint(shade), in: .capsule)
         .glassEffectID("words", in: glass)
         .background { Nearby(over: $over).padding(-8) }
         .onDisappear { over = false }
