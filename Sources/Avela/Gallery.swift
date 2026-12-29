@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Shows every state over test backgrounds and photographs only that area.
-/// Avela --gallery FOLDER
+/// Avela --gallery FOLDER, or only the picture for the website with --site after it.
 @MainActor
 final class Gallery {
     private let host: AppDelegate
@@ -19,6 +19,10 @@ final class Gallery {
             let back = FloatingPanel(size: area.size)
             back.level = .floating
             back.setFrameOrigin(area.origin)
+            if CommandLine.arguments.contains("--site") {
+                await site("\(folder)/avela-1", back, screen)
+                return NSApp.terminate(nil)
+            }
             // The two windows the person sets things up in.
             back.contentView = NSHostingView(rootView: Self.backgrounds[0].1)
             back.orderFrontRegardless()
@@ -56,6 +60,31 @@ final class Gallery {
             }
             NSApp.terminate(nil)
         }
+    }
+    private func site(_ path: String, _ back: FloatingPanel, _ screen: NSScreen) async {
+        let agent = host.agent, board = host.board
+        area = CGRect(x: area.midX - 320, y: area.maxY - 360, width: 640, height: 360)
+        back.setFrame(area, display: true)
+        back.contentView = NSHostingView(rootView: MeshGradient(width: 3, height: 3, points: [
+            [0, 0], [0.5, 0], [1, 0], [0, 0.45], [0.62, 0.5], [1, 0.4], [0, 1], [0.45, 1], [1, 1],
+        ], colors: [
+            Color(red: 0.16, green: 0.30, blue: 0.62), Color(red: 0.36, green: 0.55, blue: 0.86), Color(red: 0.55, green: 0.72, blue: 0.93),
+            Color(red: 0.42, green: 0.60, blue: 0.88), Color(red: 0.90, green: 0.84, blue: 0.86), Color(red: 0.96, green: 0.76, blue: 0.66),
+            Color(red: 0.80, green: 0.85, blue: 0.95), Color(red: 0.98, green: 0.86, blue: 0.74), Color(red: 0.95, green: 0.62, blue: 0.50),
+        ]))
+        back.orderFrontRegardless()
+        host.bar.panel.orderFrontRegardless()
+        agent.name("checking your email")
+        agent.phase = .acting
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: area.minX + x, y: area.maxY - y) }
+        let review = Review()
+        board.show(.init(kind: .note(text: "Before you send it\n✓ Fix the date\n✓ Attach the budget\nAsk Sam about June", background: nil, color: nil, size: nil), at: at(70, 140)), id: "plan", on: screen)
+        board.show(.init(kind: .arrow(CGSize(width: 170, height: 36), CGPoint(x: 0, y: 0), CGPoint(x: 170, y: 36), color: "#1f7cf2"), at: at(272, 190)), id: "arrow", on: screen)
+        await wait(2)
+        review.show(.init(words: "Tab to send", keyOnly: false) { _ in }, at: at(440, 268), below: .zero)
+        await photo(path, 1.6)
+        review.close()
+        board.close()
     }
     private func states(_ path: String, _ screen: NSScreen) async {
         let agent = host.agent, board = host.board
