@@ -203,8 +203,23 @@ final class Renderer: NSObject, MTKViewDelegate {
         float t = v.time;
         float still = 0.34 * sin(3.3 * x + 0.35) * exp(-1.1 * x * x);
         float run = 0.30 * sin(4.4 * x - t * 3.2) * exp(-1.2 * x * x);
-        float voice = 0.44 * v.swell * sin(6.2 * x - t * 7.0) * exp(-1.6 * x * x);
+        float voice = 0.36 * v.swell * sin(4.8 * x - t * 6.0) * exp(-1.5 * x * x);
         return mix(still * 0.75 + 0.05 * sin(2 * x + t), run + 0.25 * still, saturate(v.sway)) + voice;
+    }
+    // How far a point really is from the wave, and in y where along it that is. A guess
+    // from the slope alone draws streaks up and down where the wave is steep.
+    static float2 nearest(float2 q, constant Values &v) {
+        const int parts = 28;
+        float2 best = float2(9, 0), from = float2(-1.05, -wave(-1.05, v));
+        for (int i = 1; i <= parts; i++) {
+            float x = -1.05 + 2.1 * float(i) / parts;
+            float2 to = float2(x, -wave(x, v)), way = to - from;
+            float2 at = from + way * saturate(dot(q - from, way) / dot(way, way));
+            float far = distance(q, at);
+            if (far < best.x) best = float2(far, at.x);
+            from = to;
+        }
+        return best;
     }
     fragment float4 flow(Point in [[stage_in]], constant Values &v [[buffer(0)]]) {
         float2 p = in.uv;
@@ -239,14 +254,13 @@ final class Renderer: NSObject, MTKViewDelegate {
 
         // The wave is light inside the glass, not a line on it. It only gets
         // clear when somebody talks.
-        float line = q.y + wave(q.x, v);
-        float slope = (wave(q.x + 0.01, v) - wave(q.x - 0.01, v)) / 0.02;
-        float far = abs(line) / sqrt(1.0 + slope * slope);
-        float ends = smoothstep(0.92, 0.25, abs(q.x));
+        float2 near = nearest(q, v);
+        float far = near.x, line = far * sign(q.y + wave(q.x, v));
+        float ends = smoothstep(0.92, 0.25, abs(near.y));
         float soft_ = mix(0.17, 0.085, v.swell);
         float ink = exp(-(far * far) / (soft_ * soft_)) * ends * (0.30 + 0.62 * v.swell);
         // One side of a fold catches the light and the other loses it.
-        float fold = clamp(line / 0.22, -1.0, 1.0) * exp(-far * 5.0) * ends;
+        float fold = clamp(line / 0.22, -1.0, 1.0) * exp(-far * 5.0) * ends * smoothstep(1.0, 0.6, length(q));
         color = mix(color, fold > 0 ? deep : glow, 0.26 * abs(fold));
         color = mix(color, mix(glow, float3(1), 0.55 + 0.4 * v.swell), ink);
 

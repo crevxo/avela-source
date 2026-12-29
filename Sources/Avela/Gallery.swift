@@ -26,7 +26,7 @@ final class Gallery {
             // The two windows the person sets things up in.
             back.contentView = NSHostingView(rootView: Self.backgrounds[0].1)
             back.orderFrontRegardless()
-            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("maker-key", AnyView(MakerSetup(.claude) { _ in })), ("guide", AnyView(Guide(shortcut: "⌃Space"))), ("maker-code", AnyView(MakerSetup(.claudeCode) { _ in })), ("maker-local", AnyView(MakerSetup(.local) { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.3 Astra"), (Mind.recommended, "GPT-6.1 Terra")] }, model: { Mind.recommended }, live: { Live.Model.mini.rawValue }))))] {
+            for (name, view) in [("setup", AnyView(Setup(shortcut: "⌃Space") {})), ("live", AnyView(LiveSetup { _ in })), ("maker-key", AnyView(MakerSetup(.claude) { _ in })), ("guide", AnyView(Guide(shortcut: "⌃Space"))), ("maker-code", AnyView(MakerSetup(.claudeCode) { _ in })), ("maker-local", AnyView(MakerSetup(.local) { _ in })), ("settings", AnyView(Settings(desk: .init(models: { [("a", "GPT-6.3 Astra"), (Mind.recommended, "GPT-6.1 Terra")] }, model: { Mind.recommended }, live: { Live.Model.mini.rawValue })))), ("settings-code", AnyView(Settings(desk: .init(maker: { .claudeCode }, models: { [("claude-sonnet-5-6", "Sonnet 5.6")] }, model: { "claude-sonnet-5-6" }))))] {
                 let host = NSHostingView(rootView: view.background(.black.opacity(0.45), in: .rect(cornerRadius: 26)).glassEffect(.regular, in: .rect(cornerRadius: 26)).environment(\.colorScheme, .dark).environment(\.controlActiveState, .key))
                 let window = FloatingPanel(size: host.fittingSize)
                 window.contentView = host

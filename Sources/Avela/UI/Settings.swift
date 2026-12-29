@@ -46,14 +46,31 @@ struct Settings: View {
     @State private var newer: String?
     private let look = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
+    init(desk: Desk) {
+        self.desk = desk
+        let maker = desk.maker(), live = desk.live()
+        (_maker, _models, _model, _live) = (State(initialValue: maker), State(initialValue: Self.sorted(desk.models(), maker)), State(initialValue: desk.model() ?? ""), State(initialValue: live))
+        (_newer, _money) = (State(initialValue: desk.newer()), State(initialValue: Self.spent))
+    }
     var body: some View {
+        rows.windowMargins()
+        .onAppear {
+            (fast, login, menuBar, updates) = (desk.fast, desk.login, desk.menuBar, desk.updates)
+            refresh()
+        }
+        .onReceive(look) { _ in refresh() }
+    }
+    var rows: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 12)
-            row("AI", maker.takes) {
-                if maker != .chatGPT { Button(maker == .claudeCode ? "Account…" : maker.hasOwnAddress ? "Address…" : "Key…", action: desk.editMaker).buttonStyle(.bordered) }
+            row("AI", maker == .chatGPT ? maker.takes : nil) {
                 Picker("AI", selection: Binding { maker } set: { desk.pickMaker($0); refresh() }) {
                     ForEach(Maker.allCases, id: \.self) { Text($0 == .chatGPT ? "\($0.name) (Recommended)" : $0.name).tag($0) }
                 }
+            }
+            // In a row of its own. Beside the list of AIs there is no room for it.
+            if maker != .chatGPT {
+                row(maker == .claudeCode ? "Account" : maker.hasOwnAddress ? "Address" : "Key", maker.takes) { Button("Change…", action: desk.editMaker).buttonStyle(.bordered) }
             }
             row("Model") {
                 if models.isEmpty {
@@ -108,23 +125,20 @@ struct Settings: View {
         .toggleStyle(SwitchToggleStyle(tint: Mark.hue))
         .font(.system(size: 13))
         .foregroundStyle(.white)
-        .windowMargins()
-        .onAppear {
-            (fast, login, menuBar, updates) = (desk.fast, desk.login, desk.menuBar, desk.updates)
-            refresh()
-        }
-        .onReceive(look) { _ in refresh() }
     }
     private let hasChats = FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/projects")
     private func refresh() {
-        // The recommended one comes first. The others keep their order.
         maker = desk.maker()
-        let all = desk.models()
-        models = all.filter { $0.id == maker.recommended } + all.filter { $0.id != maker.recommended }
+        models = Self.sorted(desk.models(), maker)
         model = desk.model() ?? ""
         live = desk.live()
         newer = desk.newer()
-        money = String(format: "$%.2f of $%.0f used", Budget.spent, Budget.limit)
+        money = Self.spent
+    }
+    private static var spent: String { String(format: "$%.2f of $%.0f used", Budget.spent, Budget.limit) }
+    /// The recommended one comes first. The others keep their order.
+    private static func sorted(_ all: [(id: String, name: String)], _ maker: Maker) -> [(id: String, name: String)] {
+        all.filter { $0.id == maker.recommended } + all.filter { $0.id != maker.recommended }
     }
     private func row(_ title: String, _ detail: String? = nil, @ViewBuilder _ control: () -> some View) -> some View {
         HStack {
@@ -158,8 +172,9 @@ struct Settings: View {
     }
 }
 
+let windowWidth: CGFloat = 456
 extension View {
     /// All windows have the same width, and the same margin on every side. They are
     /// as tall as what is in them.
-    func windowMargins() -> some View { padding(32).frame(width: 456).fixedSize() }
+    func windowMargins() -> some View { padding(32).frame(width: windowWidth).fixedSize() }
 }
