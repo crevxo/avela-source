@@ -1,5 +1,6 @@
 import AVFoundation
 import Speech
+import os
 
 // MARK: - Deciding what was heard
 
@@ -386,7 +387,13 @@ private final class Microphone: @unchecked Sendable {
     private var observer: NSObjectProtocol?
     private var wanted = false
     private var attempt = 0
+    /// Leaving out the Mac's sound gave only silence here, so it's not tried again.
+    private static let plain = OSAllocatedUnfairLock(initialState: false)
+    /// When it was opened that way lately.
+    private var opened: [Date] = []
     // Behind the lock:
+    /// Something other than plain nothing has come from the microphone.
+    private var alive = false
     private var sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var early: [AVAudioPCMBuffer] = []
     private var levels: [Double] = []
@@ -434,11 +441,24 @@ private final class Microphone: @unchecked Sendable {
 
     private func open() throws {
         // Without it, hearing too much is still better than hearing nothing.
-        if Echo.needed, (try? open(clean: true)) != nil { return }
+        // Again and again means that this microphone doesn't get along with it.
+        opened = opened.filter { $0.timeIntervalSinceNow > -10 } + [.now]
+        if opened.count > 4 { Self.plain.withLock { $0 = true } }
+        if Echo.needed, !Self.plain.withLock({ $0 }), (try? open(clean: true)) != nil { return watch() }
         try open(clean: false)
+    }
+    /// Even a quiet room makes some sound. Exact silence means that nothing gets through.
+    private func watch() {
+        let mine = engine
+        queue.asyncAfter(deadline: .now() + 3) { [weak self] in
+            guard let self, wanted, engine === mine, !lock.withLock({ self.alive }) else { return }
+            Self.plain.withLock { $0 = true }
+            do { try open(clean: false) } catch { reopen(engine) }
+        }
     }
     private func open(clean: Bool) throws {
         shut()
+        lock.withLock { alive = false }
         let engine = AVAudioEngine()
         let node = engine.inputNode
         if clean {
@@ -457,7 +477,11 @@ private final class Microphone: @unchecked Sendable {
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
             // The engine must not be released inside its own notification.
-            self?.queue.asyncAfter(deadline: .now() + 0.2) { self?.reopen(engine) }
+            self?.queue.asyncAfter(deadline: .now() + 0.2) {
+                // Leaving out the Mac's sound changes the setup by itself. It runs on then.
+                if clean, engine.isRunning { return }
+                self?.reopen(engine)
+            }
         }
         self.engine = engine
         engine.prepare()
@@ -500,6 +524,8 @@ private final class Microphone: @unchecked Sendable {
         }
         lock.lock()
         defer { lock.unlock() }
+        // Nothing but zeros is at the very bottom.
+        if loud.contains(where: { $0 > -119 }) { alive = true }
         levels += loud
         if levels.count > 60 { levels.removeFirst(levels.count - 60) }
         if let sink { return sink(buffer) }
