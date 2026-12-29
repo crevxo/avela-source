@@ -144,7 +144,11 @@ final class Gallery {
         func near(_ view: NSView?) -> NearbyView? { view as? NearbyView ?? view?.subviews.lazy.compactMap(near).first }
         near(host.bar.panel.contentView)?.changed(true)
         await photo(path + "-1b-near", 0.4)
-        near(host.bar.panel.contentView)?.changed(false)
+        // And right on its buttons.
+        func all(_ view: NSView?) -> [NearbyView] { (view as? NearbyView).map { [$0] } ?? (view?.subviews ?? []).flatMap(all) }
+        all(host.bar.panel.contentView).forEach { $0.changed(true) }
+        await photo(path + "-1c-lit", 0.4)
+        all(host.bar.panel.contentView).forEach { $0.changed(false) }
         agent.phase = .connecting
         await photo(path + "-2-connecting", 0.16)
         agent.phase = .listening

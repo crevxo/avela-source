@@ -104,13 +104,13 @@ struct ReviewView: View {
                 }
                 .contentShape(.rect)
             }
-            .buttonStyle(Springy(grows: 1.04))
+            .buttonStyle(.litCapsule)
             Button { answer(false) } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(width: 20, height: 20).contentShape(.circle)
             }
-            .buttonStyle(Springy())
+            .buttonStyle(.lit)
             .help("Don’t (Esc)")
             .accessibilityLabel("Don’t")
         }

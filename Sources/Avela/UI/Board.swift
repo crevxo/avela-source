@@ -192,11 +192,12 @@ private struct CardView: View {
                 Button(action: close) {
                     Image(systemName: "xmark")
                         .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(Color(white: 0.12))
+                        .foregroundStyle(.white)
                         .frame(width: 20, height: 20)
-                        .background(Color(white: 0.62), in: .circle)
+                        .glassEffect(.regular.tint(.black.opacity(0.5)).interactive(), in: .circle)
+                        .environment(\.colorScheme, .dark)
                 }
-                .buttonStyle(Springy(grows: 1.25, over: card.near))
+                .buttonStyle(.lit(over: card.near))
                 .accessibilityLabel("Close")
                 .position(knob)
                 .opacity(card.over && !card.leaving ? 1 : 0)
