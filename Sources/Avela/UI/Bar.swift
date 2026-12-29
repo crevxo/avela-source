@@ -3,9 +3,10 @@ import SwiftUI
 /// At rest a bar to type or talk into. At work the logo, and below it a pill
 /// that says what is going on. One piece of glass turns into the other.
 struct Bar: View {
-    @Bindable var agent: Agent
+    let agent: Agent
     @Namespace private var glass
     @State private var over = false
+    @State private var overField = false
     @State private var tug = Tug()
 
     private let shade = Color.black.opacity(0.42)
@@ -37,10 +38,6 @@ struct Bar: View {
         .animation(.spring(duration: 0.42, bounce: 0.18), value: drop)
         .animation(.smooth(duration: 0.25), value: agent.label)
         .environment(\.colorScheme, .dark)
-        // Glass looks different in a window that is in use. The bar hardly ever is, so it
-        // looks the way it does then all the time, also while somebody types in it.
-        .environment(\.appearsActive, false)
-        .environment(\.controlActiveState, .inactive)
     }
 
     /// On the corner, while the mouse is at the bar.
@@ -54,10 +51,10 @@ struct Bar: View {
         .buttonStyle(.lit)
         .help("Put away")
         .accessibilityLabel("Put away")
-        .opacity(over ? 1 : 0)
-        .scaleEffect(over ? 1 : 0.6)
-        .allowsHitTesting(over)
-        .animation(.easeOut(duration: 0.14), value: over)
+        .opacity(near ? 1 : 0)
+        .scaleEffect(near ? 1 : 0.6)
+        .allowsHitTesting(near)
+        .animation(.easeOut(duration: 0.14), value: near)
     }
     /// The bar as it looks, for while it flies. Everything is where the real one has it.
     struct Words: View {
@@ -82,19 +79,18 @@ struct Bar: View {
     /// From the top of the screen to what is written below the pill, without the pill.
     static let below: CGFloat = top - roof + Presence.size + gap + 24
     private var drop: Bool { agent.working }
+    private var near: Bool { over || overField }
 
     private var rest: some View {
         HStack(spacing: 6) {
-            TextField("", text: $agent.draft)
-            .background(alignment: .leading) {
-                // macOS would dim a placeholder of its own.
-                if agent.draft.isEmpty {
-                    Text("Control computer").fixedSize().allowsHitTesting(false)
+            Field(agent: agent, over: $overField, send: send)
+                .frame(maxWidth: .infinity).frame(height: 24)
+                .background(alignment: .leading) {
+                    // macOS would dim a placeholder of its own.
+                    if agent.draft.isEmpty {
+                        Text("Control computer").fixedSize().allowsHitTesting(false)
+                    }
                 }
-            }
-            .textFieldStyle(.plain)
-            .onSubmit(send)
-            .accessibilityLabel("Ask Avela")
             if agent.draft.isEmpty {
                 button("mic", "Talk", agent.listen)
             } else {
@@ -110,7 +106,7 @@ struct Bar: View {
         .glassEffect(.regular.tint(shade), in: .capsule)
         .glassEffectID("words", in: glass)
         .background { Nearby(over: $over).padding(-8) }
-        .onDisappear { over = false }
+        .onDisappear { (over, overField) = (false, false) }
     }
 
     static let height: CGFloat = 35
@@ -263,6 +259,20 @@ class FloatingPanel: NSPanel {
         animationBehavior = .none
         becomesKeyOnlyIfNeeded = true
     }
+    // What lies over it, such as the field of the bar, does the same. macOS only moves it along.
+    override var alphaValue: CGFloat { didSet { childWindows?.forEach { $0.alphaValue = alphaValue } } }
+    override var ignoresMouseEvents: Bool { didSet { childWindows?.forEach { $0.ignoresMouseEvents = ignoresMouseEvents } } }
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        // Its content places them once it can be seen.
+        contentView?.needsLayout = true
+        childWindows?.forEach { $0.orderFrontRegardless() }
+        settleFields(contentView)
+    }
+    private func settleFields(_ view: NSView?) {
+        (view as? FieldPlace)?.needsLayout = true
+        view?.subviews.forEach(settleFields)
+    }
 }
 
 /// Puts the bar at the top of the screen the mouse is on, and keeps it there.
@@ -278,7 +288,6 @@ final class BarWindow {
 
     init(_ agent: Agent) {
         self.agent = agent
-        panel.takesKeys = true
         flight.words = agent
         Flight.prepare()
         let view = NSHostingView(rootView: Bar(agent: agent))
@@ -387,7 +396,8 @@ final class BarWindow {
     /// Gives the keyboard back to the app you were in, or the AI's typing would
     /// end up in the bar.
     func letGo() {
-        if panel.isKeyWindow {
+        // The keyboard is with the field that lies over it.
+        if panel.isKeyWindow || panel.childWindows?.contains(where: \.isKeyWindow) == true {
             panel.orderOut(nil)
             panel.orderFrontRegardless()
         }
