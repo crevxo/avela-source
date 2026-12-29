@@ -61,10 +61,47 @@ final class Trial: NSObject {
                 return NSApp.terminate(nil)
             }
             if text == "flight" { return await flight() }
+            // What is said while it works, with an AI that only pretends. Nothing is clicked or sent.
+            if text == "queue" { await queue(); return NSApp.terminate(nil) }
             if text == "hands" { await hands() } else { await ask(text) }
             session.close()
             NSApp.terminate(nil)
         }
+    }
+    private final class Slow: Thinker, @unchecked Sendable {
+        var models: [(id: String, name: String)] = [], model: String?, fast = true, charges = true
+        var began: [String] = [], ended: [String] = []
+        func warm() async throws {}
+        func close() {}
+        func ask(_ text: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
+            let words = String(text.replacing("(said aloud) ", with: "").prefix { $0 != "\n" })
+            await MainActor.run { began.append(words) }
+            try await Task.sleep(for: .milliseconds(500))
+            if words.contains("fail") { throw Trouble("It failed.") }
+            await MainActor.run { ended.append(words) }
+            return words.contains("which") ? "Which one?" : "Done with \(words)."
+        }
+    }
+    private func queue() async {
+        func run(_ name: String, _ said: [(Double, String)], began: [String], ended: [String]) async {
+            let ai = Slow()
+            session.pretend(ai)
+            for (wait, words) in said {
+                try? await Task.sleep(for: .seconds(wait))
+                if words == "ESC" { session.stop() } else { session.pretend(said: words) }
+            }
+            try? await Task.sleep(for: .seconds(2.6))
+            print(ai.began == began && ai.ended == ended ? "ok  " : "BAD ", name, ai.began, ai.ended, "left:", session.next, "\(host.agent.phase)")
+            session.stop()
+            host.board.close()
+        }
+        guard Session.ready else { return print("needs the permissions") }
+        let a = "write a poem", b = "email it to Sam", c = "make a list of birds"
+        await run("in order", [(0, a), (0.3, b), (0.1, c)], began: [a, b, c], ended: [a, b, c])
+        await run("a change replaces", [(0, a), (0.3, b), (0.05, "no a song")], began: [a, "no a song", b], ended: ["no a song", b])
+        await run("stopping clears", [(0, a), (0.2, b), (0.1, "stop")], began: [a], ended: [])
+        await run("a failure clears", [(0, "fail please now"), (0.2, b)], began: ["fail please now"], ended: [])
+        await run("a question waits", [(0, "which one is it"), (0.2, b), (1.2, "the red one")], began: ["which one is it", "the red one", b], ended: ["which one is it", "the red one", b])
     }
     private func ask(_ text: String) async {
         // --maker claude: another AI, for this run only. Its key has to be there.

@@ -17,6 +17,10 @@ import Testing
         #expect(Session.answer("send that to Sam") == nil && Session.answer("now") == nil)
         #expect(Session.isEnd("Hang up.") && !Session.isEnd("hang up the picture"))
     }
+    @Test func onlyAChangeDoesNotWaitItsTurn() {
+        for now in ["No, the other tab", "Actually, make it blue", "Wait", "Use Safari instead", "Hold on.", "I meant Sam"] { #expect(Session.isChange(now), "\(now)") }
+        for later in ["Then open my calendar", "Note that down", "Open Notes", "also email Sam", "Now scroll down"] { #expect(!Session.isChange(later), "\(later)") }
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))

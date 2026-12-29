@@ -49,6 +49,8 @@ final class Session {
     private var clicked: CGPoint?
     /// The person's last words, until they have been used as a go-ahead.
     private var asked = ""
+    /// What was said while it worked. It comes after that, in this order.
+    private(set) var next: [String] = []
     /// When Avela last asked them something. Short words are the answer to that.
     private var wondered: ContinuousClock.Instant?
     private var wondering: Bool { wondered.map { $0.duration(to: .now) < .seconds(90) } ?? false }
@@ -167,7 +169,8 @@ final class Session {
         listens += 1
         let mine = listens
         agent.heard = ""
-        agent.phase = .connecting
+        // It can also start to listen while it works on something that was typed.
+        if task == nil { agent.phase = .connecting }
         takeover.start()
         isLive = usesLive
         if Self.wantsLive, !Budget.left { say("Live reached this month’s limit") }
@@ -178,14 +181,14 @@ final class Session {
         }
         ears.raw = isLive ? pass : nil
         ears.lost = { [weak self] in
-            self?.stop()
+            self?.deafen()
             self?.say("I can’t hear you any more. Try again.")
         }
         warm()
         Task {
             guard await Ears.ask() else {
                 guard mine == listens, voice else { return }
-                stop()
+                deafen()
                 return say("Turn on the microphone in System Settings")
             }
             guard mine == listens, voice else { return }
@@ -196,14 +199,12 @@ final class Session {
                     level: { [weak self] in self?.agent.level = $0 }
                 )
                 guard mine == listens, voice else { return }
-                if agent.phase == .connecting {
-                    agent.phase = .listening
-                    Sounds.shared.play(.start)
-                }
+                if agent.phase == .connecting { agent.phase = .listening }
+                Sounds.shared.play(.start)
             } catch {
                 // Stopped by the person while it was starting. That's no problem.
                 guard mine == listens, voice, !(error is CancellationError) else { return }
-                stop()
+                deafen()
                 say(error.localizedDescription)
             }
         }
@@ -278,8 +279,28 @@ final class Session {
             // Anything else changes the request, so what was asked about is off.
             case nil: question.answer(false)
             }
+        } else if waits(words) {
+            next.append(words)
+            Sounds.shared.play(.heard)
+            return say(next.count == 1 ? "I’ll do that next" : "I’ll do that after the others")
         }
         ask(words)
+    }
+    /// Whether this comes after what it does now. Live takes in what is said by itself.
+    private func waits(_ words: String) -> Bool {
+        task != nil && early == nil && spent == nil && !isLive && !Self.isChange(words)
+            && !Settings.wanted(words) && !Guide.wanted(words) && !Self.isClear(words)
+    }
+    /// Said about what it does right now, so it can't wait.
+    nonisolated static func isChange(_ words: String) -> Bool {
+        let said = bare(words)
+        return ["no", "nope", "wait", "actually", "hold on", "hang on", "not", "i meant", "i mean", "i said", "forget", "never mind", "nevermind", "don't", "dont", "stop", "cancel", "instead"].contains { said == $0 || said.hasPrefix($0 + " ") }
+            || said.hasSuffix(" instead")
+    }
+    /// Takes the next one, once the one before is over.
+    private func goOn() {
+        guard task == nil, !next.isEmpty else { return }
+        ask(next.removeFirst())
     }
     /// Presses each direction once, as soon as it's certain. The last word can still
     /// change while it's being said, so it waits for a moment of quiet.
@@ -399,14 +420,18 @@ final class Session {
                 end()
                 if acted { Sounds.shared.play(.done) }
                 if reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { wondered = .now }
-                if Self.isOver(reply, acted: acted) { restAfterTask() }
+                // A question comes first. What is said then is the answer to it.
+                if !wondering, !next.isEmpty { goOn() } else if Self.isOver(reply, acted: acted) { restAfterTask() }
             } catch is CancellationError {
                 if mine == turn { end() }
             } catch {
                 guard mine == turn, (try? await certain(mine)) != nil else { return }
                 end()
                 Sounds.shared.play(.trouble)
-                show(error.localizedDescription)
+                // They may build on this one.
+                let left = next.isEmpty ? "" : "\n\nI haven’t started on what you asked for after that."
+                next = []
+                show(error.localizedDescription + left)
             }
         }
     }
@@ -447,7 +472,7 @@ final class Session {
     }
     /// Does one thing at once, without asking the AI.
     private func run(_ said: Step, _ words: String) {
-        halt()
+        halt(keeps: true)
         var step = said
         lately = (said, .now)
         touched = false
@@ -473,7 +498,10 @@ final class Session {
                 _ = try await perform([ready], mine)
                 // Long enough to be read.
                 try await Task.sleep(for: .milliseconds(350))
-                if mine == turn { end() }
+                if mine == turn {
+                    end()
+                    goOn()
+                }
             } catch is Trouble where mine == turn {
                 // No app of that name, for example. The AI can work it out.
                 task = nil
@@ -891,7 +919,8 @@ final class Session {
         return "\n\n(You see the screen \(screen.localizedName). " + zip(all, apps).map { "The screen \($0.localizedName) shows " + ($1.isEmpty ? "no windows" : $1.prefix(8).joined(separator: ", ")) }.joined(separator: ". ") + ". Not said by the user)"
     }
     /// Ends what is running and keeps listening.
-    private func halt() {
+    private func halt(keeps: Bool = false) {
+        if !keeps { next = [] }
         turn += 1
         Current.turn = turn
         task?.cancel()
@@ -907,6 +936,14 @@ final class Session {
         listen()
     }
     func stop() {
+        quiet()
+        halt()
+    }
+    /// It works on something that was typed, and can still start to listen.
+    var canJoin: Bool { task != nil && !voice }
+    /// It can't hear any more. What it works on goes on.
+    private func deafen() { task == nil ? stop() : quiet() }
+    private func quiet() {
         if voice { Sounds.shared.play(.end) }
         voice = false
         resting?.cancel()
@@ -916,7 +953,12 @@ final class Session {
         isLive = false
         agent.level = 0
         agent.heard = ""
-        halt()
+    }
+    /// For trials: another AI, and words as if they had been heard.
+    func pretend(_ thinker: any Thinker) { mind = thinker }
+    func pretend(said words: String) {
+        voice = true
+        heard(words)
     }
     /// The person used the mouse or keyboard while Avela was at work. Both can go
     /// on side by side, unless they type at the same time. Escape always stops.

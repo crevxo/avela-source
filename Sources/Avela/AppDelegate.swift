@@ -94,7 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// The shortcut starts it, and ends it again, like the stop button.
     private func toggle() {
-        if agent.working { return session.stop() }
+        if agent.working, !session.canJoin { return session.stop() }
         session.listen()
         if Session.ready {
             bar.open(asDrop: true)
@@ -145,7 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        add(agent.working ? "Stop" : "Talk", #selector(talk), to: menu)
+        add(agent.working && !session.canJoin ? "Stop" : "Talk", #selector(talk), to: menu)
         fill(menu)
         menu.addItem(.separator())
         add("Settings", #selector(showSettings), to: menu, key: ",")
