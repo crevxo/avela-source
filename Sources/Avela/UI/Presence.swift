@@ -2,7 +2,7 @@ import MetalKit
 import SwiftUI
 
 /// A round drop of glass with the logo's wave moving inside. It rises with a
-/// voice, goes calm and gray while the AI thinks, and runs while it acts.
+/// voice, flows while the AI thinks, and runs while it acts.
 struct Presence: View {
     let phase: Agent.Phase
     let level: () -> Double
@@ -113,10 +113,12 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     func aim(_ phase: Agent.Phase) {
         listening = phase == .listening
+        // Blue all the time. Without color it looks as if it had stopped working, so what
+        // it does shows in how it moves.
         switch phase {
-        case .idle, .paused: (goal.warmth, goal.light, goal.sway, goalPace) = (0.7, 0.6, 0.05, 0.1)
-        case .connecting: (goal.warmth, goal.light, goal.sway, goalPace) = (0, 0.9, 0.5, 1.6)
-        case .thinking: (goal.warmth, goal.light, goal.sway, goalPace) = (0, 0.95, 0.15, 0.9)
+        case .idle, .paused: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 0.85, 0.1, 0.4)
+        case .connecting: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 0.95, 0.5, 1.8)
+        case .thinking: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 1.05, 0.6, 1.9)
         case .listening: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 0.95, 0.2, 0.8)
         case .acting: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 1.1, 1, 2.4)
         }
