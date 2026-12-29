@@ -3,7 +3,7 @@ import ApplicationServices
 
 /// Puts windows into halves of the screen, or two of them side by side.
 enum Windows {
-    enum Place: String, CaseIterable, Sendable { case left, right, top, bottom, full, middle, split, back }
+    enum Place: String, CaseIterable, Sendable { case left, right, top, bottom, full, middle, split, next, back }
 
     /// Where it goes, in global points from the top left.
     static func frame(_ place: Place, in area: CGRect) -> CGRect? {
@@ -15,7 +15,7 @@ enum Windows {
         case .bottom: CGRect(x: area.minX, y: area.minY + h, width: area.width, height: area.height - h)
         case .full: area
         case .middle: area.insetBy(dx: (area.width * 0.18).rounded(), dy: (area.height * 0.09).rounded())
-        case .split, .back: nil
+        case .split, .next, .back: nil
         }
     }
 
@@ -54,6 +54,15 @@ enum Windows {
         guard value(window, "AXFullScreen") as? Bool != true else { throw Trouble("That window is in full screen. Leave full screen first.") }
         let area = await area(around: old)
 
+        if place == .next {
+            guard let there = await other(than: area) else { throw Trouble("There's only one screen.") }
+            let first = origin(window, old), fits = move(window, to: carried(old, from: area, to: there))
+            // It could be behind others over there.
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            lock.withLock { before = [(window, first, frame(window) ?? first)] }
+            justMoved = true
+            return fits ? nil : "The window is on the other screen now, but couldn't keep its size."
+        }
         if place == .split {
             guard let other = next(after: window, old, owner, in: area), let its = frame(other) else {
                 throw Trouble("There's no second window on this screen to put beside it.")
@@ -70,6 +79,50 @@ enum Windows {
         lock.withLock { before = [(window, first, frame(window) ?? first)] }
         justMoved = true
         return fits ? nil : "That window can't take exactly that size."
+    }
+
+    /// The same spot on another screen: as far across and down as before, and never
+    /// larger than what is free there.
+    static func carried(_ old: CGRect, from: CGRect, to: CGRect) -> CGRect {
+        let filled = old.width >= from.width - 8 && old.height >= from.height - 8
+        let w = filled ? to.width : min(old.width, to.width), h = filled ? to.height : min(old.height, to.height)
+        func part(_ at: CGFloat, _ start: CGFloat, _ room: CGFloat) -> CGFloat { room > 1 ? max(0, min(1, (at - start) / room)) : 0.5 }
+        return CGRect(
+            x: (to.minX + part(old.minX, from.minX, from.width - old.width) * (to.width - w)).rounded(),
+            y: (to.minY + part(old.minY, from.minY, from.height - old.height) * (to.height - h)).rounded(), width: w, height: h
+        )
+    }
+    /// The next screen after this one, or nil if there is no other.
+    @MainActor private static func other(than area: CGRect) -> CGRect? {
+        let all = NSScreen.screens.map(free)
+        guard all.count > 1, let i = all.firstIndex(of: area) else { return nil }
+        return all[(i + 1) % all.count]
+    }
+    @MainActor private static func free(_ screen: NSScreen) -> CGRect {
+        let r = screen.visibleFrame
+        return CGRect(x: r.minX, y: NSScreen.screens[0].frame.maxY - r.maxY, width: r.width, height: r.height)
+    }
+    /// The window in use, in global points from the top left. Nil if it's ours.
+    static func inUse() -> CGRect? {
+        guard Hands.allowed, let owner = NSWorkspace.shared.frontmostApplication?.processIdentifier, owner != getpid() else { return nil }
+        let app = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        guard let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute) else { return nil }
+        return frame(window)
+    }
+    /// The apps with a window on each of the other screens, from front to back.
+    static func elsewhere(_ areas: [CGRect]) -> [[String]] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return areas.map { area in
+            var names: [String] = []
+            for entry in list where entry[kCGWindowLayer as String] as? Int == 0 && entry[kCGWindowOwnerPID as String] as? pid_t != getpid() {
+                guard let bounds = entry[kCGWindowBounds as String] as? NSDictionary, let its = CGRect(dictionaryRepresentation: bounds), its.width > 120, its.height > 80,
+                      area.contains(CGPoint(x: its.midX, y: its.midY)), let name = entry[kCGWindowOwnerName as String] as? String, !names.contains(name)
+                else { continue }
+                names.append(name)
+            }
+            return names
+        }
     }
 
     /// The part of its screen that the menu bar and the Dock leave free.

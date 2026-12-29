@@ -42,6 +42,12 @@ final class Trial: NSObject {
                 }
                 return NSApp.terminate(nil)
             }
+            // Which screen it would work on now, and what it would be told of the others.
+            if text == "screens" {
+                print("in use:", Windows.inUse() ?? .zero)
+                for (screen, apps) in zip(NSScreen.screens, Windows.elsewhere(NSScreen.screens.map(\.area))) { print(screen.localizedName, screen.area, apps) }
+                return NSApp.terminate(nil)
+            }
             if text == "flight" { return await flight() }
             if text == "hands" { await hands() } else { await ask(text) }
             session.close()

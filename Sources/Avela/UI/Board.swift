@@ -232,8 +232,10 @@ private struct NoteView: View {
         // The pen has one size, however large the words are.
         let tip = min(17, points * 0.88)
         let grows = answer && !wide && !text.contains("\n") && Bar.width(text, points) < 400
+        let most = wide ? 400 : max(400, points * 14)
+        let long = wide || text.split(separator: "\n").contains { Bar.width(String($0), points) > most - points * 1.5 }
         WrittenText(
-            text: text, color: ink, style: color ?? "", pace: answer ? 52 : 100, tip: tip,
+            text: text, color: ink, style: color ?? "", pace: answer ? 52 : 100, tip: tip, single: !long && !text.contains("\n"),
             back: bare ? nil : .init(color: back, radius: points * 1.1, side: points * 0.75, grows: grows)
         ) { done in
             written = done
@@ -248,7 +250,8 @@ private struct NoteView: View {
         .lineSpacing(points * 0.16)
         .multilineTextAlignment(.leading)
         .fixedSize(horizontal: false, vertical: true)
-        .frame(minWidth: wide ? 400 : nil, maxWidth: wide ? 400 : max(400, points * 14), alignment: .leading)
+        // Without a width of its own, a long one would be measured as a single line.
+        .frame(width: long ? most : nil, alignment: .leading)
         .fixedSize()
         // The pen steps out when the words are done, waits, and goes.
         .overlay(alignment: .trailing) {

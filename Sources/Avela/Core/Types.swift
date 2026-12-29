@@ -9,11 +9,13 @@ struct Step: Equatable, Sendable {
         case scroll, press, type, wait
         /// Moves the window in use, such as to the left half.
         case window
+        /// Looks at another screen from now on.
+        case screen
         /// The person signs in. Avela waits and never sees the password.
         case password
         case note, sketch, arrow, clear
         var draws: Bool { [.note, .sketch, .arrow, .clear].contains(self) }
-        var acts: Bool { !draws && self != .wait && self != .move && self != .password }
+        var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen }
     }
     /// What the step itself causes. Anything but `none` needs the person's yes.
     enum Effect: String, CaseIterable, Sendable { case none, send, pay, delete, move, run, agree }

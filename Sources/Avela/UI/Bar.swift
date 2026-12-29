@@ -266,7 +266,9 @@ final class BarWindow {
             }
         }
         before = NSWorkspace.shared.frontmostApplication.flatMap { $0.processIdentifier == getpid() ? nil : $0 }
-        let see: (NSEvent) -> Void = { [weak self] _ in
+        let see: (NSEvent) -> Void = { [weak self] event in
+            // Avela's own moves can go to another screen. The bar stays with the person.
+            if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Hands.mark { return }
             MainActor.assumeIsolated { self?.follow(NSEvent.mouseLocation) }
         }
         monitors = [

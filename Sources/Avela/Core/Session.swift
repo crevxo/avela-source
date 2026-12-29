@@ -73,7 +73,11 @@ final class Session {
     private var screen: NSScreen
     var currentScreen: () -> NSScreen? = { nil }
     var needsSetup: () -> Void = {}
+    /// Back into the Dock, and no longer listening.
+    var turnOff: () -> Void = {}
     var showSettings: () -> Void = {}
+    /// Asked to turn off. It happens once the work is done.
+    private var offWait = false
     private var settingsWait = false
     /// While Avela clicks, its own bar must not be in the way.
     var stepAside: (Bool) -> Void = { _ in }
@@ -258,6 +262,7 @@ final class Session {
         // A request that runs without Live leaves its sound behind.
         if isLive, quick(words) != nil || Settings.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
+        if Self.isOff(words) { return turnOff() }
         if Self.isEnd(words) { return stop() }
         if agent.signingIn {
             if ["done", "go on", "continue", "i'm done", "im done", "okay", "ok", "i'm in"].contains(said) { signedIn = true }
@@ -314,7 +319,8 @@ final class Session {
     private func confirm(_ words: String) {
         asked = words
         early = nil
-        agent.name(words)
+        // Never the person's own words. The AI finds a short name for it.
+        agent.title = ""
         agent.phase = .thinking
         Sounds.shared.play(.heard)
     }
@@ -325,6 +331,7 @@ final class Session {
             if early != nil || spent != nil { halt() }
             return Self.isClear(text) ? board.close() : showSettings()
         }
+        if !guessed, Self.isOff(text) { return turnOff() }
         guard Self.ready else { return needsSetup() }
         if !guessed {
             if !plain, task == nil || early != nil, let step = quick(text) { return run(step, text) }
@@ -347,6 +354,8 @@ final class Session {
         takeover.start()
         task = Task {
             do {
+                await face()
+                try check(mine)
                 let shot = try await eyes.look(at: screen.display)
                 seen = shot.look
                 picture = Picture(shot)
@@ -355,7 +364,7 @@ final class Session {
                 refused = 0
                 moving = false
                 restyled = false
-                let list = Control.list(shot.controls, on: shot.area)
+                let list = others() + Control.list(shot.controls, on: shot.area)
                 let act: Mind.Act = { [weak self] arguments in
                     guard let self else { throw CancellationError() }
                     // Opening an app is safe before the sentence is over. Nothing else is.
@@ -420,6 +429,17 @@ final class Session {
         if step?.action == .window, step?.text == Windows.Place.back.rawValue, !Windows.justMoved { return nil }
         return step
     }
+    /// What the pill says while one of those runs.
+    nonisolated static func name(of step: Step) -> String {
+        switch step.action {
+        case .scroll: "Scrolling"
+        case .click, .doubleClick, .rightClick: "Clicking"
+        case .type: "Typing"
+        case .open: "Opening \(step.text?.capitalized ?? "it")"
+        case .window: "Moving the window"
+        default: "Working"
+        }
+    }
     /// Does one thing at once, without asking the AI.
     private func run(_ said: Step, _ words: String) {
         halt()
@@ -438,12 +458,14 @@ final class Session {
         }
         letGo()
         agent.hint = ""
-        agent.name(words)
+        agent.name(Self.name(of: said))
         agent.phase = .acting
         takeover.start()
         let ready = step
         task = Task {
             do {
+                // A click means where the mouse is. Everything else goes to the window in use.
+                if ready.x == nil { await face() }
                 _ = try await perform([ready], mine)
                 // Long enough to be read.
                 try await Task.sleep(for: .milliseconds(350))
@@ -460,10 +482,14 @@ final class Session {
     private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
         let steps = try Steps.parse(arguments)
-        let (notes, changed) = try await perform(steps, mine)
+        var (notes, changed) = try await perform(steps, mine)
+        let old = screen
+        // What was opened can be on another screen. A look around stays where it is.
+        if changed, steps.last?.action != .screen { await face() }
         let shot = changed ? try await settled() : nil
         try check(mine)
         agent.phase = .thinking
+        if screen != old || steps.contains(where: { $0.action == .screen }) { notes.append("This image is of the screen \(screen.localizedName)." + others()) }
         let note = notes.isEmpty ? "Done. Look at the picture before saying it worked." : notes.joined(separator: " ")
         trace?(steps, note)
         return (note + (shot.map { Control.list($0.controls, on: $0.area) } ?? ""), shot)
@@ -485,6 +511,24 @@ final class Session {
                 settingsWait = true
                 notes.append("Your settings open for the person as soon as you are done. You can't see or click that window.")
                 continue
+            }
+            if step.action == .open, Self.isOff(step.text ?? "") {
+                offWait = true
+                notes.append("You turn off as soon as you are done. End with an empty message.")
+                continue
+            }
+            if step.action == .screen {
+                let all = NSScreen.screens
+                if all.count < 2 { notes.append("There is only one screen.") } else {
+                    screen = all[((all.firstIndex(of: screen) ?? 0) + 1) % all.count]
+                    changed = true
+                }
+                break
+            }
+            // Without a place it would scroll whatever is under the person's mouse.
+            if step.action == .scroll, step.x == nil, !NSMouseInRect(NSEvent.mouseLocation, screen.frame, false) {
+                let window = await Task.detached { Windows.inUse() }.value.map { $0.intersection(area) }.flatMap { $0.isEmpty ? nil : $0 } ?? area
+                (step.x, step.y) = ((window.midX - area.minX) / area.width * 1000, (window.midY - area.minY) / area.height * 1000)
             }
             if step.action == .password {
                 notes.append(await signIn(area, mine) ? "The user is done signing in. Look at the picture to see whether it worked." : "No password field is open any more, or the user didn't sign in. Look at the picture.")
@@ -760,7 +804,8 @@ final class Session {
     }
     /// Answers and problems are written on the screen, right below the pill.
     private func show(_ text: String, wide: Bool = false) {
-        let area = screen.visibleFrame
+        // Where the drop is, which is where the person looks.
+        let screen = currentScreen() ?? screen, area = screen.visibleFrame
         board.show(
             .init(kind: .note(text: text, background: nil, color: nil, size: nil), at: CGPoint(x: area.midX, y: area.maxY - 82 - agent.pillHeight), centered: true, wide: wide),
             id: "answer", on: screen
@@ -781,6 +826,23 @@ final class Session {
             settingsWait = false
             showSettings()
         }
+        if offWait {
+            offWait = false
+            turnOff()
+        }
+    }
+    /// Works on the screen with the window in use, wherever the mouse is.
+    private func face() async {
+        guard NSScreen.screens.count > 1, let window = await Task.detached(operation: { Windows.inUse() }).value else { return }
+        func shared(_ screen: NSScreen) -> CGFloat { let part = screen.area.intersection(window); return part.isNull ? 0 : part.width * part.height }
+        if let best = NSScreen.screens.max(by: { shared($0) < shared($1) }), shared(best) > 0 { screen = best }
+    }
+    /// Tells the AI what it doesn't see.
+    private func others() -> String {
+        let all = NSScreen.screens.filter { $0 != screen }
+        guard !all.isEmpty else { return "" }
+        let apps = Windows.elsewhere(all.map(\.area))
+        return "\n\n(You see the screen \(screen.localizedName). " + zip(all, apps).map { "The screen \($0.localizedName) shows " + ($1.isEmpty ? "no windows" : $1.prefix(8).joined(separator: ", ")) }.joined(separator: ". ") + ". Not said by the user)"
     }
     /// Ends what is running and keeps listening.
     private func halt() {
@@ -848,6 +910,18 @@ final class Session {
     }
     nonisolated static func isEnd(_ words: String) -> Bool {
         ["hang up", "end the call", "end call", "stop listening", "end the session", "end session", "goodbye", "bye", "that's all", "that is all"].contains(bare(words))
+    }
+    /// Said to Avela itself, with whatever people put around it: “uh yeah, shut
+    /// yourself off”. “Shut down” alone could mean the Mac, so that isn't one.
+    nonisolated static func isOff(_ words: String) -> Bool {
+        var said = bare(words).split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init)
+        let around: Set<String> = ["uh", "um", "uhm", "yeah", "yes", "yep", "ok", "okay", "so", "well", "alright", "hey", "avela", "please", "just", "now", "thanks", "can", "could", "you", "bro", "go", "ahead", "and", "then", "actually", "for"]
+        while let first = said.first, around.contains(first), said.count > 1, !(said.starts(with: ["go", "away"]) || said.starts(with: ["go", "to", "sleep"])) { said.removeFirst() }
+        while let last = said.last, around.contains(last), said.count > 1 { said.removeLast() }
+        let rest = said.joined(separator: " ")
+        return ["turn off", "turn yourself off", "turn off yourself", "shut yourself off", "shut off", "shut off yourself", "shut yourself down", "switch yourself off", "switch off", "put yourself away", "close yourself",
+                "go away", "go to sleep", "off", "avela off", "turn avela off", "turn off avela", "shut avela off", "shut off avela", "put avela away", "close avela"].contains(rest)
+            || bare(words) == "avela off"
     }
     nonisolated static func isClear(_ words: String) -> Bool {
         ["clear notes", "clear the notes", "clear all notes", "clear the screen", "clear screen"].contains(bare(words))

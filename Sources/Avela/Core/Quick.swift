@@ -62,6 +62,9 @@ enum Quick {
         (.full, ["maximize", "maximize this", "maximize the window", "maximize this window", "fill the screen", "make it full size", "make this full size"]),
         (.middle, ["center this", "center it", "center the window", "center this window"]),
         (.split, ["split", "split screen", "split the screen", "split these", "split them", "split left and right", "split left to right", "side by side", "put them side by side", "put these side by side", "tile these", "tile them"]),
+        (.next, ["other screen", "other display", "other monitor", "next screen", "next display", "move this to the other screen", "move it to the other screen", "move this to the other display",
+                 "move it to the other display", "move this to the other monitor", "move it to the other monitor", "put this on the other screen", "put it on the other screen",
+                 "move this window to the other screen", "move the window to the other screen", "send this to the other screen", "send it to the other screen"]),
         (.back, ["put it back", "put them back", "put the window back", "put the windows back", "unsplit"]),
     ]
     /// Words that tell what to write, instead of being it.

@@ -129,6 +129,24 @@ import Testing
         drop.mouseDown(with: mouse(.leftMouseDown, 0)); drop.mouseDragged(with: mouse(.leftMouseDragged, 30)); drop.mouseUp(with: mouse(.leftMouseUp, 1))
         #expect(taps == 1)
     }
+    @Test func itTurnsOffHoweverItIsSaid() {
+        for words in ["Uh yeah, shut yourself off.", "turn yourself off", "Okay, you can turn off now", "go away", "Avela, go to sleep please", "avela off", "close yourself bro", "can you just turn yourself off"] { #expect(Session.isOff(words), "\(words)") }
+        for words in ["turn off the wifi", "shut down", "shut the Mac down", "turn it off", "turn the sound off", "go away message", "take a day off", "", "so", "close the window", "write turn yourself off"] { #expect(!Session.isOff(words), "\(words)") }
+    }
+    @Test func thePillNeverRepeatsThePerson() {
+        #expect(Quick.step("uh scroll down").map(Session.name(of:)) ?? "Scrolling" == "Scrolling")
+        #expect(["scroll down", "new tab", "open notes", "type hello", "click", "other screen"].compactMap { Quick.step($0).map(Session.name(of:)) } == ["Scrolling", "Working", "Opening Notes", "Typing", "Clicking", "Moving the window"])
+    }
+    @Test func aWindowKeepsItsSpotOnTheOtherScreen() {
+        let a = CGRect(x: 0, y: 34, width: 1710, height: 988), b = CGRect(x: 402, y: -1080, width: 1920, height: 1080)
+        // As far across as before, a whole one stays whole, and nothing sticks out.
+        #expect(Windows.carried(a, from: a, to: b) == b && Windows.carried(b, from: b, to: a) == a)
+        let small = Windows.carried(CGRect(x: 1210, y: 34, width: 500, height: 400), from: a, to: b)
+        #expect(small == CGRect(x: b.maxX - 500, y: b.minY, width: 500, height: 400))
+        let large = Windows.carried(CGRect(x: 420, y: -1070, width: 1800, height: 1040), from: b, to: a)
+        #expect(a.contains(large) && large.width == 1710)
+        #expect(Quick.step("move this to the other monitor")?.text == "next" && (try? Steps.parse(["steps": [["action": "screen"]]]))?.first?.action == .screen)
+    }
     @Test func theDropGoesStraightToItsIconAndFast() {
         let slot = CGPoint(x: 1300, y: 1060), bar = CGPoint(x: 855, y: 30)
         #expect(FlightView.spot(0, slot, bar).at == slot && FlightView.spot(1, slot, bar).at == bar)

@@ -31,9 +31,9 @@ enum Steps {
             "type": "string",
             "enum": Step.Action.allCases.map(\.rawValue),
             "description": """
-                open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. move: point without clicking. \
+                open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. Avela off turns you off, when the person wants you gone. move: point without clicking. \
                 click, double_click, right_click: at x,y. drag: from x,y to tx,ty. scroll: by dy, at x,y if given. \
-                press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, or back; the word goes in text. type: text into the focused field. wait: one second. \
+                press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. type: text into the focused field. wait: one second. \
                 password: the user signs in themselves, and it returns when they have. \
                 note: short text on the screen, top left at x,y. sketch: a line drawing in x,y,w,h. \
                 arrow: from x,y to tx,ty. clear: takes away the drawing with that id, or all of them without one.
@@ -187,7 +187,7 @@ enum Steps {
                 throw fields.trouble("needs text as one of: \(Windows.Place.allCases.map(\.rawValue).joined(separator: ", ")).")
             }
             step.text = place
-        case .wait, .password:
+        case .wait, .password, .screen:
             break
         case .note:
             (step.x, step.y) = try fields.point("x", "y")
@@ -350,7 +350,7 @@ enum Steps {
         redirected. "Faster" changes the pace and doesn't start over. Asked for ideas, show them beside the subject and wait \
         for a choice before you edit the document. Asked to do it, edit the real document.
 
-        Positions go from 0 to 1000 on the latest image, from the top left. When what you want is in the list of controls, click it with control and its number, which is surer than a place. The same name twice is told apart by the place behind it. Otherwise aim for the middle of what you see. For apps side by side, open one and use window left, then open the other and use window right. Use open for apps \
+        Positions go from 0 to 1000 on the latest image, from the top left. When what you want is in the list of controls, click it with control and its number, which is surer than a place. The same name twice is told apart by the place behind it. Otherwise aim for the middle of what you see. You see one screen at a time, and it can be any of them, wherever the person's mouse is. When you open an app that is on another screen, your next image is of that one. Use screen to look at the other one, and window next to bring the window in front over. For apps side by side, open one and use window left, then open the other and use window right. Use open for apps \
         and https addresses, double_click for files and folders, and shortcuts you are sure of. Put steps that need no new \
         look in one call, such as clicking a field, cmd+a, typing, tab and typing again. End the call before a click that \
         follows a change, because you have to look again first. Every result comes with a new image, so use wait only for real \

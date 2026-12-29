@@ -71,7 +71,7 @@ final class Hands: @unchecked Sendable {
             }
             slow = nil
             return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full)
-        case .open, .wait, .password, .note, .sketch, .arrow, .clear:
+        case .open, .wait, .password, .screen, .note, .sketch, .arrow, .clear:
             break
         }
         return nil

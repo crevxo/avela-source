@@ -14,7 +14,10 @@ struct Writing: TextRenderer, Animatable {
         get { count }
         set { count = newValue }
     }
-    var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 30) }
+    /// Room for the dot after a single line. Text on several lines would spread into it
+    /// and break somewhere else than where it was measured.
+    var room: CGFloat = 30
+    var displayPadding: EdgeInsets { EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: room) }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         var i = 0.0
@@ -66,6 +69,7 @@ struct WrittenText: View {
     /// Characters a second.
     var pace = 52.0
     var tip: CGFloat = 12
+    var single = true
     var back: Back?
     var done: (Bool) -> Void = { _ in }
     @State private var count = 0.0
@@ -79,7 +83,7 @@ struct WrittenText: View {
         let part = text.isEmpty ? 1 : count / Double(text.count)
         Text(text)
             .foregroundStyle(color)
-            .textRenderer(Writing(count: count, dot: color, showsDot: writing, tip: tip, ticks: ticks))
+            .textRenderer(Writing(count: count, dot: color, showsDot: writing, tip: tip, ticks: ticks, room: single ? 30 : 0))
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .padding(.horizontal, back?.side ?? 0)
             .padding(.vertical, (back?.side ?? 0) * 0.62)

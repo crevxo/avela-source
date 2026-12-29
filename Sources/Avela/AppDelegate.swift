@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.letGo = { [weak self] in self?.bar.letGo() }
         session.pointer.home = { [weak self] in self?.bar.drop }
         session.showSettings = { [weak self] in self?.showSettings() }
+        session.turnOff = { [weak self] in self?.tuck() }
         session.needsSetup = { [weak self] in self?.showSetup() }
         let saved = UserDefaults.standard
         session.mind.fast = saved.object(forKey: "fast") as? Bool ?? true
