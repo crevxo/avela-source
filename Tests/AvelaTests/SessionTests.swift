@@ -21,6 +21,17 @@ import Testing
         for now in ["No, the other tab", "Actually, make it blue", "Wait", "Use Safari instead", "Hold on.", "I meant Sam"] { #expect(Session.isChange(now), "\(now)") }
         for later in ["Then open my calendar", "Note that down", "Open Notes", "also email Sam", "Now scroll down"] { #expect(!Session.isChange(later), "\(later)") }
     }
+    @Test func aPartIsDoneWhenTheNextOneBegins() {
+        func rest(_ first: String, _ all: String) -> String? { Hearing.done(first, in: all).map { Hearing.drop($0, of: all) } }
+        #expect(rest("Search for cats", "Search for cats and then click the first one") == "click the first one")
+        #expect(rest("Search for cats.", "search for cats, and open the first") == "open the first")
+        #expect(rest("Open my mail", "Open my mail then go to drafts") == "go to drafts")
+        // Still the same thing, or not clear yet.
+        #expect(rest("Search for cats", "Search for cats and dogs") == nil && rest("Search for cats", "Search for cats and") == nil && rest("Search for cats", "Search for cats in hats") == nil)
+        #expect(rest("Search for the", "Search for the then") == nil && rest("Search for cats", "Search for bats and then click") == nil)
+        // It can belong to the text.
+        #expect(rest("Write that I am late", "Write that I am late and then go home") == nil)
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))

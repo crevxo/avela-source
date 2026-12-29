@@ -50,6 +50,28 @@ enum Hearing {
         return open.contains(word) || fillers.contains(word) ? longPause : shortPause
     }
 
+    private static let verbs: Set<String> = [
+        "open", "close", "click", "press", "search", "find", "go", "scroll", "show", "play", "pause", "copy", "paste", "select", "move", "make", "create",
+        "add", "put", "write", "type", "send", "email", "tell", "ask", "read", "check", "save", "download", "delete", "turn", "switch", "drag", "look", "reply",
+    ]
+    /// After one of these the rest can belong to the text itself.
+    private static let dictates: Set<String> = [
+        "write", "type", "say", "says", "saying", "tell", "reply", "draft", "message", "text", "email", "note", "remind", "dictate", "ask", "called", "named",
+    ]
+    private static func tokens(_ text: String) -> [String] { text.split(whereSeparator: \.isWhitespace).map(String.init).filter { !words($0).isEmpty } }
+    /// Whether nothing said later is likely to change what these words ask for.
+    static func isWhole(_ text: String) -> Bool { pause(after: text) < 1 && dictates.isDisjoint(with: words(text)) }
+    /// How many words are done with, once the person goes on to the next thing: “search
+    /// for cats” is, when “and then click” follows, but not when “and dogs” does.
+    static func done(_ first: String, in text: String) -> Int? {
+        let a = tokens(first).flatMap(words), all = tokens(text), b = all.map { words($0).joined(separator: " ") }
+        guard isWhole(first), !a.isEmpty, b.count > a.count, Array(b.prefix(a.count)) == a else { return nil }
+        let rest = Array(b.dropFirst(a.count))
+        for link in [["and", "then"], ["and", "after", "that"], ["after", "that"], ["then"]] where rest.starts(with: link) { return a.count + link.count }
+        return rest.count > 1 && ["and", "also"].contains(rest[0]) && verbs.contains(rest[1]) ? a.count + 1 : nil
+    }
+    static func drop(_ count: Int, of text: String) -> String { count == 0 ? text : tokens(text).dropFirst(count).joined(separator: " ") }
+
     /// `quiet` is the time since the last voice, `still` since the words last changed.
     /// Words come a little after the voice, so both count. In a noisy room
     /// it never gets quiet, and words that stay the same have to do.

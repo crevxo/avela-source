@@ -71,6 +71,10 @@ final class Session {
     /// A phrase that already ran from its partial words.
     private var spent: String?
     private var guess: Task<Void, Never>?
+    /// How many words of the sentence that is being said are taken care of. More than
+    /// none means that the person still talks.
+    private var taken = 0
+    private var changed = ContinuousClock.now
     /// Directions said in a row, how many of this phrase are done, and who does them.
     private var queue: [Step] = [], moved = 0
     private var pumping: Task<Void, Never>?
@@ -209,12 +213,23 @@ final class Session {
             }
         }
     }
-    private func hear(_ words: String) {
+    /// The first part of a sentence is settled once the person goes on to the next.
+    private func claim(_ words: String) {
+        guard !isLive, let first = early ?? spent, let count = Hearing.done(first, in: words) else { return }
+        taken += count
+        (early, spent) = (nil, nil)
+    }
+    private func hear(_ all: String) {
         guard voice else { return }
-        stirred = .now
+        (stirred, changed) = (.now, .now)
+        claim(Hearing.drop(taken, of: all))
+        let words = Hearing.drop(taken, of: all)
+        guard !words.isEmpty else { return }
         // “Stop” doesn't wait for the end of the sentence.
         if task != nil, Self.isStop(words) { return halt() }
         guess?.cancel()
+        // The next part waits for the first one.
+        if taken > 0, task != nil { return }
         if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: false) }
         if isLive, task == nil, !Budget.left { leaveLive() }
         if isLive, Self.bare(words) != spent {
@@ -248,10 +263,14 @@ final class Session {
             }
         }
     }
-    private func heard(_ words: String) {
+    private func heard(_ all: String) {
         guard voice else { return }
         agent.heard = ""
         guess?.cancel()
+        claim(Hearing.drop(taken, of: all))
+        let words = Hearing.drop(taken, of: all), goesOn = taken > 0
+        defer { taken = 0 }
+        if words.isEmpty { return }
         if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: true) }
         moved = 0
         let said = Self.bare(words)
@@ -281,6 +300,8 @@ final class Session {
             }
         } else if waits(words) {
             next.append(words)
+            // The other half of one sentence is nothing to talk about.
+            if goesOn { return }
             Sounds.shared.play(.heard)
             return say(next.count == 1 ? "I’ll do that next" : "I’ll do that after the others")
         }
@@ -362,6 +383,8 @@ final class Session {
         if !guessed {
             if !plain, task == nil || early != nil, let step = quick(text) { return run(step, text) }
         }
+        // It may have clicked already when the sentence turned out to be longer.
+        let begun = early != nil && acted
         task?.cancel()
         lately = nil
         wondered = nil
@@ -393,15 +416,16 @@ final class Session {
                 let list = others() + Control.list(shot.controls, on: shot.area)
                 let act: Mind.Act = { [weak self] arguments in
                     guard let self else { throw CancellationError() }
-                    // Opening an app is safe before the sentence is over. Nothing else is.
-                    let safe = try Steps.parse(arguments).allSatisfy { $0.action == .open && $0.effect == .none }
-                    if !safe { try await self.certain(mine) }
+                    // Opening an app is safe before the sentence is over. The rest is once it
+                    // is clear what they want, unless it sends, pays or deletes.
+                    let steps = try Steps.parse(arguments), harmless = steps.allSatisfy { $0.effect == .none }
+                    if !harmless || !steps.allSatisfy({ $0.action == .open }) { try await self.certain(mine, harmless: harmless) }
                     return try await self.act(arguments, mine)
                 }
                 let said: @Sendable (String) -> Void = { [weak self] words in
                     Task { @MainActor in self?.write(words, mine) }
                 }
-                let words = voice ? "(said aloud) \(text)" : text
+                let words = (voice ? "(said aloud) \(text)" : text) + (begun ? "\n\n(You began before they had finished saying this. Part of it may be done already, so look first and only do what is missing. Not said by the user)" : "")
                 var reply: String
                 do {
                     reply = voice && isLive
@@ -442,8 +466,10 @@ final class Session {
         show("Live reached this month’s limit, so \(Maker.chosen.name) takes over.")
     }
     /// Waits until the person has finished the sentence this was guessed from.
-    private func certain(_ mine: Int) async throws {
-        while early != nil {
+    private func certain(_ mine: Int, harmless: Bool = false) async throws {
+        while let words = early {
+            // In a loud room the end comes late. Words that stay the same are enough.
+            if harmless, Hearing.isWhole(words), changed.duration(to: .now) > .milliseconds(600) { break }
             try check(mine)
             try await Task.sleep(for: .milliseconds(15))
         }
@@ -617,6 +643,11 @@ final class Session {
             }
             try check(mine)
             if effect != .none || unsure {
+                // Never in the middle of a sentence. It could end with “but don’t send it”.
+                while early != nil || taken > 0 {
+                    try check(mine)
+                    try await Task.sleep(for: .milliseconds(15))
+                }
                 // They see what it is about before they are asked.
                 if let point = step.point(in: area) { await pointer.go(to: point) }
                 let before = await scene(step, area)
@@ -948,6 +979,7 @@ final class Session {
         voice = false
         resting?.cancel()
         guess?.cancel()
+        taken = 0
         ears.stop()
         live.close()
         isLive = false
@@ -956,9 +988,9 @@ final class Session {
     }
     /// For trials: another AI, and words as if they had been heard.
     func pretend(_ thinker: any Thinker) { mind = thinker }
-    func pretend(said words: String) {
+    func pretend(said words: String, more: Bool = false) {
         voice = true
-        heard(words)
+        if more { hear(words) } else { heard(words) }
     }
     /// The person used the mouse or keyboard while Avela was at work. Both can go
     /// on side by side, unless they type at the same time. Escape always stops.

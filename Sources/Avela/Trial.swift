@@ -88,7 +88,7 @@ final class Trial: NSObject {
         } catch { print("failed:", error.localizedDescription) }
     }
     private final class Slow: Thinker, @unchecked Sendable {
-        var models: [(id: String, name: String)] = [], model: String?, fast = true, charges = true
+        var models: [(id: String, name: String)] = [], model: String?, fast = true, charges = true, acts = false, log: (String) -> Void = { _ in }
         var began: [String] = [], ended: [String] = []
         func warm() async throws {}
         func close() {}
@@ -96,6 +96,11 @@ final class Trial: NSObject {
             let words = String(text.replacing("(said aloud) ", with: "").prefix { $0 != "\n" })
             await MainActor.run { began.append(words) }
             try await Task.sleep(for: .milliseconds(500))
+            // Looks for a second screen, which does no harm.
+            if acts {
+                _ = try await act(["steps": [["action": "screen"]]] as JSON)
+                await MainActor.run { log("acted on “\(words)”") }
+            }
             if words.contains("fail") { throw Trouble("It failed.") }
             await MainActor.run { ended.append(words) }
             return words.contains("which") ? "Which one?" : "Done with \(words)."
@@ -115,6 +120,30 @@ final class Trial: NSObject {
             host.board.close()
         }
         guard Session.ready else { return print("needs the permissions") }
+        // While it is still being said. Times are since the first word.
+        for (name, said) in [
+            ("two parts", [(0.0, "search for cats"), (0.9, "search for cats and then"), (0.3, "search for cats and then click the first"), (0.8, "search for cats and then click the first one"), (0.1, "END")]),
+            ("one longer part", [(0.0, "search for cats"), (0.4, "search for cats and"), (0.2, "search for cats and dogs"), (0.4, "END")]),
+            ("text waits", [(0.0, "write that I am late"), (1.6, "write that I am late today"), (0.4, "END")]),
+        ] {
+            let ai = Slow(), start = Date()
+            (ai.charges, ai.acts) = (false, true)
+            func at(_ words: String) { print(String(format: "  %.2f s", Date().timeIntervalSince(start)), words) }
+            ai.log = at
+            session.pretend(ai)
+            print(name)
+            var last = ""
+            for (wait, words) in said {
+                try? await Task.sleep(for: .seconds(wait))
+                if words != "END" { last = words }
+                at(words == "END" ? "the sentence is over" : "hears “\(words)”")
+                session.pretend(said: last, more: words != "END")
+            }
+            try? await Task.sleep(for: .seconds(2))
+            print("  asked:", ai.began, "finished:", ai.ended)
+            session.stop()
+            host.board.close()
+        }
         let a = "write a poem", b = "email it to Sam", c = "make a list of birds"
         await run("in order", [(0, a), (0.3, b), (0.1, c)], began: [a, b, c], ended: [a, b, c])
         await run("a change replaces", [(0, a), (0.3, b), (0.05, "no a song")], began: [a, "no a song", b], ended: ["no a song", b])
