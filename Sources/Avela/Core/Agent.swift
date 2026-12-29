@@ -1,0 +1,55 @@
+import Observation
+import SwiftUI
+
+/// What the app is doing, as the bar shows it.
+@MainActor @Observable
+final class Agent {
+    enum Phase { case idle, connecting, listening, thinking, acting, paused }
+
+    var phase = Phase.idle
+    /// The request, or what the AI calls it: “Closing unrelated tabs”.
+    var title = ""
+    /// What has been heard so far.
+    var heard = ""
+    /// A short line in the bar when something needs saying, such as a problem.
+    var hint = ""
+    var draft = ""
+    var signingIn = false
+    /// Something only the person can decide, before it happens.
+    struct Question: Identifiable {
+        let id = UUID()
+        /// “Tab to send”
+        let words: String
+        /// Paying and deleting can't be said. A voice could be misheard.
+        let keyOnly: Bool
+        let answer: (Bool) -> Void
+    }
+    var question: Question?
+    /// Kept out of observation. It changes many times a second.
+    @ObservationIgnored var level = 0.0
+    @ObservationIgnored var pillHeight: CGFloat = 25
+
+    @ObservationIgnored var submit: (String) -> Void = { _ in }
+    @ObservationIgnored var listen: () -> Void = {}
+    @ObservationIgnored var stop: () -> Void = {}
+
+    var working: Bool { phase != .idle }
+    var label: String {
+        switch phase {
+        case .idle: ""
+        case .connecting: "Connecting…"
+        case .listening: "Listening"
+        case .paused: question != nil ? "Waiting for you" : signingIn ? "Your turn to sign in" : "Paused"
+        case .thinking, .acting: title.isEmpty ? "Working" : title
+        }
+    }
+    /// The pill holds a few words, not a sentence. A long request says “Working”
+    /// until the AI has a short name for it.
+    static let longest = 34
+    func name(_ text: String) {
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard let first = line.first else { return }
+        guard line.count <= Self.longest else { return title = "" }
+        title = first.uppercased() + line.dropFirst()
+    }
+}

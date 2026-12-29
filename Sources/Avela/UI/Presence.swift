@@ -1,0 +1,220 @@
+import MetalKit
+import SwiftUI
+
+/// A round drop of glass with the logo's wave moving inside. It rises with a
+/// voice, goes calm and gray while the AI thinks, and runs while it acts.
+struct Presence: View {
+    let phase: Agent.Phase
+    let level: () -> Double
+    static let size: CGFloat = 46
+
+    var body: some View {
+        Light(phase: phase, level: level)
+            // Room for the drop to swell and for its soft shadow.
+            .frame(width: Self.size * 1.5, height: Self.size * 1.5)
+            .padding(-Self.size * 0.25)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct Light: NSViewRepresentable {
+    let phase: Agent.Phase
+    let level: () -> Double
+
+    func makeCoordinator() -> Renderer? { Renderer.make() }
+    func makeNSView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: context.coordinator?.device)
+        view.delegate = context.coordinator
+        view.colorPixelFormat = .bgra8Unorm
+        view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0)
+        view.layer?.isOpaque = false
+        view.preferredFramesPerSecond = 60
+        return view
+    }
+    func updateNSView(_ view: MTKView, context: Context) {
+        guard let renderer = context.coordinator else { return }
+        renderer.level = level
+        renderer.aim(phase)
+        let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        view.isPaused = still
+        view.enableSetNeedsDisplay = still
+        if still { view.needsDisplay = true }
+    }
+}
+
+final class Renderer: NSObject, MTKViewDelegate {
+    /// Must match `Values` in the shader.
+    private struct Values {
+        var time: Float = 0
+        var warmth: Float = 1
+        var light: Float = 1
+        var swell: Float = 0
+        var sway: Float = 1
+    }
+    let device: MTLDevice
+    var level: () -> Double = { 0 }
+    private let queue: MTLCommandQueue
+    private let pipeline: MTLRenderPipelineState
+    private var values = Values(), goal = Values()
+    private var pace: Float = 1, goalPace: Float = 1
+    private var listening = false
+    private var last = CACurrentMediaTime()
+
+    private static let shared: (MTLDevice, MTLRenderPipelineState)? = {
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let library = build(device)
+        else { return nil }
+        let form = MTLRenderPipelineDescriptor()
+        form.vertexFunction = library.makeFunction(name: "corners")
+        form.fragmentFunction = library.makeFunction(name: "flow")
+        let color = form.colorAttachments[0]!
+        color.pixelFormat = .bgra8Unorm
+        color.isBlendingEnabled = true
+        color.sourceRGBBlendFactor = .one
+        color.sourceAlphaBlendFactor = .one
+        color.destinationRGBBlendFactor = .oneMinusSourceAlpha
+        color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        guard let pipeline = try? device.makeRenderPipelineState(descriptor: form) else { return nil }
+        return (device, pipeline)
+    }()
+
+    private static func build(_ device: MTLDevice) -> MTLLibrary? {
+        do {
+            return try device.makeLibrary(source: shader, options: nil)
+        } catch {
+            NSLog("The light can't be drawn: \(error)")
+            return nil
+        }
+    }
+    static func make() -> Renderer? {
+        guard let (device, pipeline) = shared, let queue = device.makeCommandQueue() else { return nil }
+        return Renderer(device: device, queue: queue, pipeline: pipeline)
+    }
+    private init(device: MTLDevice, queue: MTLCommandQueue, pipeline: MTLRenderPipelineState) {
+        self.device = device
+        self.queue = queue
+        self.pipeline = pipeline
+        super.init()
+    }
+
+    func aim(_ phase: Agent.Phase) {
+        listening = phase == .listening
+        switch phase {
+        case .idle, .paused: (goal.warmth, goal.light, goal.sway, goalPace) = (0.7, 0.6, 0.05, 0.1)
+        case .connecting: (goal.warmth, goal.light, goal.sway, goalPace) = (0, 0.9, 0.5, 1.6)
+        case .thinking: (goal.warmth, goal.light, goal.sway, goalPace) = (0, 0.95, 0.15, 0.9)
+        case .listening: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 0.95, 0.2, 0.8)
+        case .acting: (goal.warmth, goal.light, goal.sway, goalPace) = (1, 1.1, 1, 2.4)
+        }
+    }
+
+    func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
+    func draw(in view: MTKView) {
+        let now = CACurrentMediaTime()
+        let step = Float(min(now - last, 0.1))
+        last = now
+        goal.swell = listening ? Float(max(0, min(1, level()))) : 0
+        let ease = 1 - exp(-step * 7)
+        values.warmth += (goal.warmth - values.warmth) * ease
+        values.light += (goal.light - values.light) * ease
+        values.sway += (goal.sway - values.sway) * ease
+        values.swell += (goal.swell - values.swell) * (1 - exp(-step * 16))
+        pace += (goalPace - pace) * ease
+        values.time += step * pace
+        guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
+              let buffer = queue.makeCommandBuffer(),
+              let encoder = buffer.makeRenderCommandEncoder(descriptor: pass)
+        else { return }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setFragmentBytes(&values, length: MemoryLayout<Values>.stride, index: 0)
+        encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
+        encoder.endEncoding()
+        buffer.present(drawable)
+        buffer.commit()
+    }
+
+    private static let shader = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Values { float time, warmth, light, swell, sway; };
+    struct Point { float4 position [[position]]; float2 uv; };
+    vertex Point corners(uint i [[vertex_id]]) {
+        float2 p = float2(i & 1, i >> 1);
+        return { float4(p * 2 - 1, 0, 1), (float2(p.x, 1 - p.y) - 0.5) * 3.0 };
+    }
+    // The drop has a radius of 1. Its edge gives a little, like water.
+    static float edge(float2 p, constant Values &v) {
+        float a = atan2(p.y, p.x), t = v.time;
+        float wobble = 0.030 * sin(2 * a + t * 1.3) + 0.022 * sin(3 * a - t * 1.9) + 0.012 * sin(5 * a + t * 2.6);
+        return length(p) / (1.0 + 0.10 * v.swell + wobble * (0.35 + v.sway + 0.9 * v.swell)) - 1.0;
+    }
+    // The logo's wave: low on the left, high in the middle, then level.
+    static float wave(float x, constant Values &v) {
+        float t = v.time;
+        float still = 0.34 * sin(3.3 * x + 0.35) * exp(-1.1 * x * x);
+        float run = 0.30 * sin(4.4 * x - t * 3.2) * exp(-1.2 * x * x);
+        float voice = 0.44 * v.swell * sin(6.2 * x - t * 7.0) * exp(-1.6 * x * x);
+        return mix(still * 0.75 + 0.05 * sin(2 * x + t), run + 0.25 * still, saturate(v.sway)) + voice;
+    }
+    fragment float4 flow(Point in [[stage_in]], constant Values &v [[buffer(0)]]) {
+        float2 p = in.uv;
+        float t = v.time, d = edge(p, v), soft = fwidth(d) * 0.75 + 0.002;
+        float inside = smoothstep(soft, -soft, d);
+        // A shadow of its own, a little below.
+        float under = edge(p - float2(0, 0.10), v);
+        float shadow = 0.34 * exp(-max(under, 0.0) * 6.5) * (1 - inside) * smoothstep(0.46, 0.2, max(under, 0.0));
+        if (inside <= 0) return float4(0, 0, 0, shadow);
+
+        // Treat it as a dome. z is its height, n the way it faces.
+        float r = saturate(1.0 + d);
+        float z = sqrt(max(1.0 - r * r, 0.0));
+        float2 way = p / max(length(p), 1e-4);
+        float3 n = normalize(float3(way * r, z + 0.12));
+        // What is inside looks bent, more so toward the rim.
+        float2 q = p * (0.80 + 0.20 * z);
+
+        float swirl = sin(2.6 * q.x + 1.7 * q.y - t * 1.1 + 1.3 * sin(2.1 * q.y + t * 0.9));
+        float2 sun = 0.48 * float2(cos(t * 0.9), sin(t * 0.9 + 0.6));
+        float pool = exp(-2.6 * dot(q - sun, q - sun));
+        float2 back = -0.42 * float2(cos(t * 0.7 + 1.0), sin(t * 0.7));
+        float dark = exp(-2.2 * dot(q - back, q - back));
+
+        float3 deep = mix(float3(0.24, 0.26, 0.29), float3(0.02, 0.20, 0.82), v.warmth);
+        float3 body = mix(float3(0.55, 0.58, 0.62), float3(0.07, 0.52, 1.00), v.warmth);
+        float3 glow = mix(float3(0.86, 0.89, 0.93), float3(0.42, 0.93, 1.00), v.warmth);
+        float height = saturate(0.5 - 0.42 * q.y);
+        float3 color = mix(deep, body, saturate(0.30 + 0.62 * height + 0.16 * swirl));
+        color = mix(color, glow, saturate(0.72 * pool + 0.12 * swirl + 0.18 * v.swell));
+        color = mix(color, deep, 0.45 * dark);
+
+        // The wave is light inside the glass, not a line on it. It only gets
+        // clear when somebody talks.
+        float line = q.y + wave(q.x, v);
+        float slope = (wave(q.x + 0.01, v) - wave(q.x - 0.01, v)) / 0.02;
+        float far = abs(line) / sqrt(1.0 + slope * slope);
+        float ends = smoothstep(0.92, 0.25, abs(q.x));
+        float soft_ = mix(0.17, 0.085, v.swell);
+        float ink = exp(-(far * far) / (soft_ * soft_)) * ends * (0.30 + 0.62 * v.swell);
+        // One side of a fold catches the light and the other loses it.
+        float fold = clamp(line / 0.22, -1.0, 1.0) * exp(-far * 5.0) * ends;
+        color = mix(color, fold > 0 ? deep : glow, 0.26 * abs(fold));
+        color = mix(color, mix(glow, float3(1), 0.55 + 0.4 * v.swell), ink);
+
+        // The rim: bright where the light comes from, and where it leaves again.
+        float fresnel = pow(1.0 - z, 2.4);
+        float key = dot(way, normalize(float2(-0.45, -0.89)));
+        float rim = smoothstep(0.17, 0.02, -d) * smoothstep(-0.005, 0.03, -d);
+        float lit = rim * (0.20 + 0.80 * pow(max(key, 0.0), 1.6) + 0.62 * pow(max(-key, 0.0), 3.0));
+        color = mix(color, glow, 0.55 * fresnel);
+        color = mix(color, float3(1), saturate(lit));
+        // One clear reflection near the top.
+        float2 g = (p - float2(-0.26, -0.60)) * float2(1.0, 2.1);
+        color = mix(color, float3(1), 0.42 * smoothstep(0.34, 0.05, length(g + float2(0, 0.10 * g.x))));
+
+        color *= mix(0.72, 1.0, saturate(v.light));
+        float clear = 0.80 + 0.16 * fresnel + 0.2 * ink + 0.2 * lit;
+        float alpha = inside * saturate(clear) * saturate(0.55 + 0.5 * v.light);
+        return float4(color * alpha, alpha + shadow * (1 - alpha));
+    }
+    """
+}

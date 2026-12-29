@@ -1,0 +1,744 @@
+import AppKit
+
+/// Runs a request from the first word to the answer.
+@MainActor
+final class Session {
+    private let agent: Agent, board: Board
+    let mind = Mind(instructions: Steps.instructions, tool: Steps.schema)
+    let live = Live(instructions: Steps.instructions, tool: Steps.schema, key: LiveKey.read)
+    private let eyes = Eyes(), hands = Hands(), ears = Ears(), takeover = Takeover()
+    private var task: Task<Void, Never>?
+    private var turn = 0
+    private var voice = false
+    /// Counts starts, so that an old one can't touch a newer one.
+    private var listens = 0
+    private var acted = false
+    /// The last picture the AI got.
+    private var seen: Int?
+    private var picture: Picture?
+    /// The list the AI chooses from by number.
+    private var controls: [Control] = []
+    /// The person used the Mac since that picture, so it may be out of date.
+    private var touched = false
+    private var refused = 0
+    /// Something on the screen moves by itself, such as a video.
+    private var moving = false
+    /// The AI restyled or rewrote the answer itself in this request.
+    private var restyled = false
+    private var typing = false
+    private var signedIn = false
+    /// The person's last words, until they have been used as a go-ahead.
+    private var asked = ""
+    let review = Review()
+    /// For trials: the steps and what came of them.
+    var trace: (([Step], String) -> Void)?
+    /// For trials: say what would be done, but do nothing.
+    var idle = false
+    /// The last question ran out of time.
+    private var late = false
+    let pointer = Pointer()
+    /// A request that began before the sentence was over. Nothing it wants to do
+    /// happens until the person has finished and really said that.
+    private var early: String?
+    /// A phrase that already ran from its partial words.
+    private var spent: String?
+    private var guess: Task<Void, Never>?
+    /// Directions said in a row, how many of this phrase are done, and who does them.
+    private var queue: [Step] = [], moved = 0
+    private var pumping: Task<Void, Never>?
+    /// The screen a request started on. It stays the same until it ends.
+    private var screen: NSScreen
+    var currentScreen: () -> NSScreen? = { nil }
+    var needsSetup: () -> Void = {}
+    /// While Avela clicks, its own bar must not be in the way.
+    var stepAside: (Bool) -> Void = { _ in }
+    var letGo: () -> Void = {}
+    private var answered = Date.distantPast
+
+    init(_ agent: Agent, _ board: Board) {
+        self.agent = agent
+        self.board = board
+        screen = NSScreen.main ?? NSScreen.screens[0]
+        agent.submit = { [weak self] in self?.ask($0) }
+        agent.listen = { [weak self] in self?.listen() }
+        agent.stop = { [weak self] in self?.stop() }
+        takeover.onPerson = { [weak self] act in
+            Task { @MainActor in self?.interrupted(act) }
+        }
+        live.spent = { Budget.add($0) }
+        takeover.onEscapeTwice = { [weak self] in
+            Task { @MainActor in self?.stop() }
+        }
+    }
+    /// Live is on, has a key, and hasn't used up this month's money.
+    static var wantsLive: Bool {
+        get { UserDefaults.standard.bool(forKey: "live") }
+        set { UserDefaults.standard.set(newValue, forKey: "live") }
+    }
+    private var usesLive: Bool { Self.wantsLive && Budget.left && LiveKey.exists }
+    /// Settled when listening starts, so that it can't change in the middle.
+    private var isLive = false
+    static var ready: Bool { Eyes.allowed && Hands.allowed }
+
+    /// Connects ahead of time, so the first request doesn't wait for it.
+    func warm() {
+        Task { try? await mind.warm() }
+    }
+
+    func listen() {
+        guard !voice else { return }
+        guard Self.ready else { return needsSetup() }
+        voice = true
+        listens += 1
+        let mine = listens
+        agent.hint = ""
+        agent.heard = ""
+        agent.phase = .connecting
+        takeover.start()
+        isLive = usesLive
+        if Self.wantsLive, !Budget.left { say("Live reached this month’s limit") }
+        let live = live
+        // The main queue keeps the pieces in order. Tasks wouldn't promise that.
+        let pass: @Sendable (Data) -> Void = { piece in
+            DispatchQueue.main.async { MainActor.assumeIsolated { live.hear(piece) } }
+        }
+        ears.raw = isLive ? pass : nil
+        warm()
+        Task {
+            guard await Ears.ask() else {
+                guard mine == listens, voice else { return }
+                stop()
+                return say("Turn on the microphone in System Settings")
+            }
+            guard mine == listens, voice else { return }
+            do {
+                try await ears.start(
+                    partial: { [weak self] in self?.hear($0) },
+                    finished: { [weak self] in self?.heard($0) },
+                    level: { [weak self] in self?.agent.level = $0 }
+                )
+                guard mine == listens, voice else { return }
+                if agent.phase == .connecting {
+                    agent.phase = .listening
+                    Sounds.shared.play(.start)
+                }
+            } catch {
+                // Stopped by the person while it was starting. That's no problem.
+                guard mine == listens, voice, !(error is CancellationError) else { return }
+                stop()
+                say(error.localizedDescription)
+            }
+        }
+    }
+    private func hear(_ words: String) {
+        guard voice else { return }
+        // “Stop” doesn't wait for the end of the sentence.
+        if task != nil, Self.isStop(words) { return halt() }
+        guess?.cancel()
+        if task == nil, agent.question == nil, let moves = Quick.moves(words) { return move(moves, over: false) }
+        if isLive, Self.bare(words) != spent {
+            // The line opens with the first words, so it's there by the end of the clause.
+            do { try live.wake() } catch {
+                isLive = false
+                say(error.localizedDescription)
+            }
+        }
+        // Live takes the next clause while it still works on the one before.
+        guard task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
+        guess = Task {
+            // Once the words hold still, they are probably all of them.
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled, voice, task == nil || isLive else { return }
+            if isLive, Quick.step(words) == nil {
+                spent = Self.bare(words)
+                ask(words)
+                // “Send it” could still become “send it tomorrow”.
+                asked = ""
+                return
+            }
+            // There may be more to come, so only what does no harm runs now.
+            if let step = Quick.step(words) {
+                guard step.action == .scroll || step.action == .open else { return }
+                spent = Self.bare(words)
+                run(step, words)
+            } else if words.split(separator: " ").count > 2 {
+                ask(words, early: true)
+            }
+        }
+    }
+    private func heard(_ words: String) {
+        guard voice else { return }
+        agent.heard = ""
+        guess?.cancel()
+        if task == nil, agent.question == nil, let moves = Quick.moves(words) { return move(moves, over: true) }
+        moved = 0
+        let said = Self.bare(words)
+        defer { spent = nil }
+        if said == spent {
+            asked = words
+            return
+        }
+        // A request that runs without Live leaves its sound behind.
+        if isLive, Quick.step(words) != nil || Self.isStop(words) || agent.question != nil { live.forget() }
+        if let early, Self.bare(early) == said { return confirm(words) }
+        if Self.isEnd(words) { return stop() }
+        if agent.signingIn {
+            if ["done", "go on", "continue", "i'm done", "im done", "okay", "ok", "i'm in"].contains(said) { signedIn = true }
+            if !Self.isStop(words) { return }
+        }
+        if Self.isStop(words) { return task == nil ? stop() : halt() }
+        if let question = agent.question {
+            switch Self.answer(words) {
+            case true? where !question.keyOnly: return question.answer(true)
+            case false?: return question.answer(false)
+            default: return
+            }
+        }
+        ask(words)
+    }
+    /// Presses each direction once, as soon as it's certain. The last word can still
+    /// change while it's being said, so it waits for a moment of quiet.
+    private func move(_ moves: [Step], over: Bool) {
+        // Fewer than before means that a new phrase began.
+        if moves.count < moved { moved = 0 }
+        let sure = over ? moves.count : moves.count - 1
+        if sure > moved {
+            queue += moves[moved..<sure]
+            moved = sure
+            pump()
+        }
+        if over { return moved = 0 }
+        guess = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, voice, moves.count > moved else { return }
+            queue += moves[moved...]
+            moved = moves.count
+            pump()
+        }
+    }
+    private func pump() {
+        guard pumping == nil, Self.ready else { return }
+        letGo()
+        let hands = hands, area = (currentScreen() ?? screen).area
+        pumping = Task {
+            while !queue.isEmpty, voice {
+                let step = queue.removeFirst()
+                _ = try? await Task.detached { try await hands.perform(step, on: area, stop: { false }) }.value
+                try? await Task.sleep(for: .milliseconds(40))
+            }
+            queue = []
+            pumping = nil
+        }
+    }
+    private func confirm(_ words: String) {
+        asked = words
+        early = nil
+        agent.name(words)
+        agent.phase = .thinking
+        Sounds.shared.play(.heard)
+    }
+
+    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false) {
+        guard Self.ready else { return needsSetup() }
+        if !guessed {
+            if Self.isClear(text) { return board.close() }
+            if !plain, task == nil || early != nil, let step = Quick.step(text) { return run(step, text) }
+        }
+        task?.cancel()
+        agent.question?.answer(false)
+        turn += 1
+        let mine = turn
+        Current.turn = mine
+        // A guess isn't what they said yet.
+        asked = guessed ? "" : text
+        acted = false
+        agent.hint = ""
+        early = guessed ? text : nil
+        if !guessed { confirm(text) }
+        screen = currentScreen() ?? screen
+        letGo()
+        takeover.start()
+        task = Task {
+            do {
+                let shot = try await eyes.look(at: screen.display)
+                seen = shot.look
+                picture = Picture(shot)
+                controls = shot.controls
+                touched = false
+                refused = 0
+                moving = false
+                restyled = false
+                let list = Control.list(shot.controls, on: shot.area)
+                let act: Mind.Act = { [weak self] arguments in
+                    guard let self else { throw CancellationError() }
+                    // Opening an app is safe before the sentence is over. Nothing else is.
+                    let safe = try Steps.parse(arguments).allSatisfy { $0.action == .open && $0.effect == .none }
+                    if !safe { try await self.certain(mine) }
+                    return try await self.act(arguments, mine)
+                }
+                let said: @Sendable (String) -> Void = { [weak self] words in
+                    Task { @MainActor in self?.write(words, mine) }
+                }
+                let reply = voice && isLive
+                    ? try await live.ask(text, spoken: true, more: board.ledger + list, shot: shot, act: act, said: said)
+                    : try await mind.ask((voice ? "(said aloud) \(text)" : text) + board.ledger + list, shot: shot, act: act, said: said)
+                try await certain(mine)
+                write(reply, mine, done: true)
+                end()
+                if acted { Sounds.shared.play(.done) }
+            } catch is CancellationError {
+                if mine == turn { end() }
+            } catch {
+                guard mine == turn, (try? await certain(mine)) != nil else { return }
+                end()
+                Sounds.shared.play(.trouble)
+                show(error.localizedDescription)
+            }
+        }
+    }
+    /// Waits until the person has finished the sentence this was guessed from.
+    private func certain(_ mine: Int) async throws {
+        while early != nil {
+            try check(mine)
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        try check(mine)
+    }
+    /// Does one thing at once, without asking the AI.
+    private func run(_ step: Step, _ words: String) {
+        halt()
+        touched = false
+        turn += 1
+        let mine = turn
+        Current.turn = mine
+        screen = currentScreen() ?? screen
+        letGo()
+        agent.hint = ""
+        agent.name(words)
+        agent.phase = .acting
+        takeover.start()
+        task = Task {
+            do {
+                _ = try await perform([step], mine)
+                // Long enough to be read.
+                try await Task.sleep(for: .milliseconds(350))
+                if mine == turn { end() }
+            } catch is Trouble where mine == turn {
+                // No app of that name, for example. The AI can work it out.
+                task = nil
+                ask(words, plain: true)
+            } catch {
+                if mine == turn { end() }
+            }
+        }
+    }
+    private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
+        try check(mine)
+        let steps = try Steps.parse(arguments)
+        let (notes, changed) = try await perform(steps, mine)
+        let shot = changed ? try await settled() : nil
+        try check(mine)
+        agent.phase = .thinking
+        let note = notes.isEmpty ? "Done. Look at the picture before saying it worked." : notes.joined(separator: " ")
+        trace?(steps, note)
+        return (note + (shot.map { Control.list($0.controls, on: $0.area) } ?? ""), shot)
+    }
+    private func perform(_ steps: [Step], _ mine: Int) async throws -> (notes: [String], changed: Bool) {
+        // One that is too long doesn't replace a good one.
+        if let doing = steps.first?.doing, doing.count <= Agent.longest { agent.name(doing) }
+        agent.phase = .acting
+        let area = screen.area
+        var notes: [String] = [], changed = false
+        for var step in steps {
+            try check(mine)
+            if step.action.draws {
+                draw(step)
+                continue
+            }
+            if step.action == .password {
+                notes.append(await signIn(area, mine) ? "The user is done signing in. Look at the picture to see whether it worked." : "No password field is open any more, or the user didn't sign in. Look at the picture.")
+                try check(mine)
+                changed = true
+                break
+            }
+            if touched, refused < 2, step.action != .wait {
+                refused += 1
+                notes.append("The person used the Mac in the meantime, so this and what came after it were not done. Look at the new picture and go on.")
+                changed = true
+                break
+            }
+            // A click was chosen on a picture from before that change.
+            if let number = step.control {
+                guard let now = await locate(number, area) else {
+                    notes.append("Control \(number) isn't there any more, so that click and what came after it were not done. Choose from the new list or picture.")
+                    changed = true
+                    break
+                }
+                try check(mine)
+                step.x = (now.middle.x - area.minX) / area.width * 1000
+                step.y = (now.middle.y - area.minY) / area.height * 1000
+            }
+            if changed, step.control == nil, [.click, .doubleClick, .rightClick, .drag].contains(step.action) {
+                notes.append("The screen changed, so the click and what came after it were not done. Look at the new picture and choose again.")
+                break
+            }
+            let hands = hands, step = step
+            // This reads the screen and can wait for a slow app.
+            let (effect, unsure) = await Task.detached {
+                let effect = hands.danger(step, on: area)
+                guard effect == .none, [.click, .doubleClick].contains(step.action), let point = step.point(in: area), hands.target(at: point) == nil else { return (effect, false) }
+                if hands.silent(at: point) { return (effect, true) }
+                // It answers now, so what it is counts.
+                return (hands.danger(step, on: area), false)
+            }.value
+            if idle, let point = step.point(in: area) {
+                let start = Date.now
+                let target = await Task.detached { hands.target(at: point) }.value
+                trace?([step], "at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)) is \(target.map { "\($0.role) “\($0.name)”" } ?? "unknown"), said \(step.effect), found \(effect), \(Int(Date.now.timeIntervalSince(start) * 1000)) ms")
+            }
+            try check(mine)
+            if effect != .none || unsure {
+                // They see what it is about before they are asked.
+                if let point = step.point(in: area) { await pointer.go(to: point) }
+                let before = await scene(step, area)
+                guard await allowed(step, effect, area) else {
+                    notes.append(late
+                        ? "Nobody answered in time, so that step and the rest were not done. Don't try it again now. Say that it's ready and still needs their yes."
+                        : "The person said no to that step. It and the rest were not done.")
+                    break
+                }
+                try check(mine)
+                // They said yes to what was there when they were asked.
+                let now = await scene(step, area)
+                try check(mine)
+                // The same named button is enough. Without a name, the screen has to look the same.
+                let looksOff = now.target.isEmpty && now.look != before.look && !moving
+                if touched || now.target != before.target || looksOff {
+                    moving = now.look != before.look
+                    notes.append("The screen changed while the person was asked, so that step was not done. Look at the new picture. If it's still right, do it again, and they will be asked again.")
+                    changed = true
+                    break
+                }
+            }
+            if let point = step.point(in: area) {
+                await pointer.go(to: point)
+                try check(mine)
+                if step.action != .move { pointer.press() }
+            }
+            if idle {
+                notes.append("Rehearsal at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)). Nothing was clicked. Stop here.")
+                break
+            }
+            stepAside(true)
+            typing = step.action == .type || step.action == .press
+            defer {
+                stepAside(false)
+                typing = false
+            }
+            if let note = try await Task.detached(operation: {
+                try await hands.perform(step, on: area, stop: { [weak self] in
+                    self == nil || Task.isCancelled || Current.turn != mine
+                })
+            }).value { notes.append(note) }
+            changed = changed || step.action != .move
+            acted = acted || step.action.acts
+        }
+        try check(mine)
+        return (notes, changed)
+    }
+    /// The screen after a step: once it has changed and then holds still. Some
+    /// steps change nothing anyone can see, so don't wait long for that.
+    private func settled() async throws -> Shot {
+        let before = seen
+        touched = false
+        var look = try await eyes.glance(at: screen.display)
+        for round in 0..<9 {
+            try await Task.sleep(for: .milliseconds(30))
+            let next = try await eyes.glance(at: screen.display)
+            let still = next == look
+            look = next
+            if still, next != before || round >= 2 { break }
+        }
+        let shot = try await eyes.look(at: screen.display)
+        seen = shot.look
+        picture = Picture(shot)
+        controls = shot.controls
+        return shot
+    }
+    /// Lets the person sign in, with Touch ID or by hand, and waits until the
+    /// password field is gone or they say so.
+    private func signIn(_ area: CGRect, _ mine: Int) async -> Bool {
+        agent.signingIn = true
+        agent.phase = .paused
+        Sounds.shared.play(.ask)
+        stepAside(true)
+        defer {
+            agent.signingIn = false
+            stepAside(false)
+            if mine == turn { agent.phase = .acting }
+        }
+        signedIn = false
+        var seen = false, gone = 0
+        let start = ContinuousClock.now
+        while mine == turn, !signedIn, start.duration(to: .now) < .seconds(180) {
+            let scan = await Scan.read(area)
+            if scan.hidden || !scan.secrets.isEmpty { (seen, gone) = (true, 0) } else { gone += 1 }
+            // A page can take a moment to show the field, and to leave it.
+            if gone >= (seen ? 2 : 8) { return seen }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
+        return signedIn
+    }
+    /// Where a control from the list is now. It has to have the same name still.
+    private func locate(_ number: Int, _ area: CGRect) async -> Control? {
+        guard let wanted = controls.first(where: { $0.id == number }) else { return nil }
+        return wanted.find(in: await Scan.read(area).controls)
+    }
+    /// What a step is about to hit, to compare before and after a question.
+    private func scene(_ step: Step, _ area: CGRect) async -> (target: String, look: Int?) {
+        let hands = hands, point = step.point(in: area)
+        let target = await Task.detached { point.flatMap { hands.target(at: $0) }.map { $0.name.isEmpty ? "" : "\($0.role) \($0.name)" } ?? "" }.value
+        return (target, try? await eyes.glance(at: screen.display))
+    }
+    private func check(_ mine: Int) throws {
+        if mine != turn || Task.isCancelled { throw CancellationError() }
+    }
+
+    private func allowed(_ step: Step, _ effect: Step.Effect, _ area: CGRect) async -> Bool {
+        let mine = turn
+        let hands = hands, point = step.point(in: area)
+        let target = await Task.detached { point.flatMap { hands.target(at: $0)?.name } ?? "" }.value
+        guard mine == turn else { return false }
+        // They have just said so, and nothing else.
+        if effect == .send, Self.isGo(asked), target.isEmpty || Hands.effect(named: target) == .send {
+            asked = ""
+            return true
+        }
+        agent.phase = .paused
+        Sounds.shared.play(.ask)
+        late = false
+        var limit: Task<Void, Never>?
+        let answer = await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            var open = true
+            let question = Agent.Question(words: "Tab to " + Self.verb(effect, target), keyOnly: effect == .pay || effect == .delete) { [weak self] in
+                guard open else { return }
+                open = false
+                self?.answered = .now
+                self?.agent.question = nil
+                self?.review.close()
+                done.resume(returning: $0)
+            }
+            agent.question = question
+            limit = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(Review.time))
+                guard !Task.isCancelled, open else { return }
+                self?.late = true
+                question.answer(false)
+            }
+            let frame = screen.visibleFrame
+            let spot = point.map { CGPoint(x: $0.x, y: NSScreen.screens[0].frame.maxY - $0.y) }
+            review.show(question, at: spot, below: CGPoint(x: frame.midX, y: frame.maxY - 82 - agent.pillHeight))
+        }
+        limit?.cancel()
+        if mine == turn { agent.phase = .acting }
+        return answer && mine == turn
+    }
+    /// What it says on the button, if that fits, or what it does.
+    nonisolated static func verb(_ effect: Step.Effect, _ target: String) -> String {
+        let name = target.split(separator: " ").joined(separator: " ")
+        if !name.isEmpty, name.count <= 24, Hands.effect(named: name) == effect { return name.prefix(1).lowercased() + name.dropFirst() }
+        return switch effect {
+        case .send: "send"
+        case .pay: "pay"
+        case .delete: "delete"
+        case .move: "move the files"
+        case .run: "run it"
+        case .agree: "agree"
+        case .none: "click here"
+        }
+    }
+    /// The whole request is the go-ahead: “press send”, “okay, go ahead and submit it”.
+    nonisolated static func isGo(_ words: String) -> Bool {
+        let parts = bare(words).split { !$0.isLetter && $0 != "'" }.map(String.init)
+        let acts: Set<String> = ["send", "submit", "post", "publish"]
+        let filler: Set<String> = ["yes", "yeah", "yep", "ok", "okay", "sure", "go", "ahead", "and", "press", "click", "hit", "it", "that", "the", "button", "now", "please", "just", "email", "message"]
+        return parts.count <= 9 && parts.filter(acts.contains).count == 1 && parts.allSatisfy { acts.contains($0) || filler.contains($0) }
+    }
+
+    /// ink that reads well there. On a busy one it needs a card.
+    private func surface(at step: Step) -> String? {
+        guard let picture, let x = step.x, let y = step.y else { return nil }
+        let text = step.text ?? "", size = step.size ?? 19
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        let width = min(400, lines.map { Bar.width(String($0), size) }.max() ?? 100) + 30
+        let height = Double(lines.count) * size * 1.4 + 20
+        let area = screen.frame.size
+        return picture.plain(CGRect(x: x / 1000, y: y / 1000, width: width / area.width, height: height / area.height)).map { "clear" + $0 }
+    }
+    private func draw(_ step: Step) {
+        let area = screen.frame
+        func at(_ x: Double?, _ y: Double?) -> CGPoint {
+            CGPoint(x: area.minX + (x ?? 0) / 1000 * area.width, y: area.maxY - (y ?? 0) / 1000 * area.height)
+        }
+        let from = at(step.x, step.y)
+        switch step.action {
+        case .note where step.id == "answer" && board.cards["answer"] != nil:
+            restyled = true
+            board.restyle("answer", text: step.text ?? "", background: step.background, color: step.color, size: step.size, on: screen)
+        case .note:
+            // Written as the answer, so the closing words must not replace it.
+            if step.id == "answer" { restyled = true }
+            let paper = step.background ?? surface(at: step)
+            board.show(.init(kind: .note(text: step.text ?? "", background: paper, color: step.color, size: step.size), at: from), id: step.id == "answer" ? nil : step.id, on: screen)
+        case .sketch:
+            let size = CGSize(width: (step.w ?? 0) / 1000 * area.width, height: (step.h ?? 0) / 1000 * area.height)
+            board.show(.init(kind: .sketch(size, step.paths), at: from), id: step.id, on: screen)
+        case .arrow:
+            let to = at(step.tx, step.ty)
+            let corner = CGPoint(x: min(from.x, to.x), y: max(from.y, to.y))
+            func inside(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - corner.x, y: corner.y - p.y) }
+            let size = CGSize(width: max(1, abs(from.x - to.x)), height: max(1, abs(from.y - to.y)))
+            board.show(.init(kind: .arrow(size, inside(from), inside(to), color: step.color), at: corner), id: step.id, on: screen)
+        case .clear:
+            board.close(step.id)
+        default: break
+        }
+    }
+    private func write(_ words: String, _ mine: Int, done: Bool = false) {
+        let text = Self.plain(words)
+        guard mine == turn, early == nil, !restyled, !text.isEmpty else { return }
+        // Short ones come at once. A longer one starts early, in a box that is
+        // already as wide as it will get, so the words never move.
+        if done, text.count < 48 { show(text) } else if text.count >= 48 { show(text, wide: true) }
+    }
+    /// Answers and problems are written on the screen, right below the pill.
+    private func show(_ text: String, wide: Bool = false) {
+        let area = screen.visibleFrame
+        board.show(
+            .init(kind: .note(text: text, background: nil, color: nil, size: nil), at: CGPoint(x: area.midX, y: area.maxY - 82 - agent.pillHeight), centered: true, wide: wide),
+            id: "answer", on: screen
+        )
+    }
+
+    private func end() {
+        pointer.leave()
+        task = nil
+        early = nil
+        agent.title = ""
+        agent.question = nil
+        review.close()
+        agent.phase = voice ? .listening : .idle
+        if !voice { takeover.stop() }
+    }
+    /// Ends what is running and keeps listening.
+    private func halt() {
+        turn += 1
+        Current.turn = turn
+        task?.cancel()
+        agent.question?.answer(false)
+        end()
+    }
+    func stop() {
+        if voice { Sounds.shared.play(.end) }
+        voice = false
+        guess?.cancel()
+        ears.stop()
+        live.close()
+        isLive = false
+        agent.level = 0
+        agent.heard = ""
+        halt()
+    }
+    /// The person used the mouse or keyboard while Avela was at work. Both can go
+    /// on side by side, unless they type at the same time. Escape always stops.
+    private func interrupted(_ act: Takeover.Act) {
+        if act == .key { review.typed = .now }
+        guard agent.phase == .acting || agent.phase == .thinking || agent.question != nil else { return }
+        if act == .escape { return halt() }
+        guard agent.question == nil, Date.now.timeIntervalSince(answered) > 0.5, !Self.overOwnWindow else { return }
+        if act == .key, typing {
+            halt()
+            if !voice { say("Stopped, you were typing") }
+        } else {
+            touched = true
+        }
+    }
+    private static var overOwnWindow: Bool {
+        let number = NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0)
+        guard let window = NSApp.window(withWindowNumber: number) else { return false }
+        return !window.ignoresMouseEvents && NSEvent.pressedMouseButtons != 0
+    }
+    private func say(_ words: String) {
+        // The bar holds one line. Anything longer goes where it can wrap.
+        if words.count > 44 { return show(words) }
+        agent.hint = words
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            if agent.hint == words { agent.hint = "" }
+        }
+    }
+    func close() {
+        stop()
+        mind.close()
+    }
+
+    nonisolated static func isStop(_ words: String) -> Bool {
+        ["stop", "stop it", "please stop", "stop please", "stop now", "cancel", "never mind", "nevermind"].contains(bare(words))
+    }
+    nonisolated static func isEnd(_ words: String) -> Bool {
+        ["hang up", "end the call", "end call", "stop listening", "end the session", "end session", "goodbye", "bye", "that's all", "that is all"].contains(bare(words))
+    }
+    nonisolated static func isClear(_ words: String) -> Bool {
+        ["clear notes", "clear the notes", "clear all notes", "clear the screen", "clear screen"].contains(bare(words))
+    }
+    nonisolated static func answer(_ words: String) -> Bool? {
+        let said = bare(words)
+        // “Okay, yeah, go ahead and send it” is a yes. Any other word makes it something else.
+        let words = said.split { !$0.isLetter && $0 != "'" }.map(String.init)
+        let yes: Set<String> = ["yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "ahead"]
+        let filler: Set<String> = ["go", "and", "do", "it", "that", "please", "send", "now", "absolutely"]
+        if !words.isEmpty, words.allSatisfy({ yes.contains($0) || filler.contains($0) }),
+           words.contains(where: yes.contains) || ["do it", "send it"].contains(said) { return true }
+        if ["no", "nope", "don't", "dont", "no thanks", "wait", "not yet", "cancel"].contains(said) { return false }
+        return nil
+    }
+    nonisolated static func bare(_ words: String) -> String {
+        // Digits stay, and so does the point in 1.5. A wrong number is a wrong request.
+        words.lowercased().replacingOccurrences(of: "’", with: "'")
+            .filter { $0.isLetter || $0.isNumber || " '.:/$%-".contains($0) }
+            .split(separator: " ").map { $0.trimmingCharacters(in: CharacterSet(charactersIn: ".:'")) }
+            .filter { !$0.isEmpty }.joined(separator: " ")
+    }
+    /// The answer is written by hand, so marks for bold and lists would show.
+    nonisolated static func plain(_ text: String) -> String {
+        text.replacing(#/\*\*([^*\n]+)\*\*/#) { $0.output.1 }
+            .replacing(#/(?m)^[ \t]*#{1,6}[ \t]+/#, with: "")
+            .replacing(#/(?m)^[ \t]*[-*][ \t]+/#, with: "• ")
+            .replacing(#/`([^`\n]+)`/#) { $0.output.1 }
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Lets the thread that types see that a request has ended.
+enum Current {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var value = 0
+    static var turn: Int {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
+extension Step {
+    func point(in area: CGRect) -> CGPoint? {
+        guard let x, let y else { return nil }
+        return CGPoint(x: area.minX + x / 1000 * area.width, y: area.minY + y / 1000 * area.height)
+    }
+}
+extension NSScreen {
+    var display: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    }
+    /// In global points from the top left, the way events use them.
+    var area: CGRect { CGDisplayBounds(display) }
+}

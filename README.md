@@ -1,0 +1,33 @@
+# Avela
+
+A voice assistant that uses your Mac with you. Say what you want, and it looks at the screen, moves its own pointer, clicks and types.
+
+Built with SwiftUI and Metal. Early version, so keep an eye on what it does.
+
+## What it does
+
+- Listens when you press ⌃Space, and works out the words on your Mac.
+- Uses your ChatGPT plan through the Codex app server. Live, which hears you directly, is optional and needs your own OpenAI API key.
+- Writes answers, notes, sketches and arrows on the screen.
+- Asks before it sends, pays or deletes, when it recognizes the step. Press Tab for yes. After 10 seconds without an answer, it cancels.
+- Stops when you press Escape.
+
+## Privacy
+
+Avela sends pictures of your screen to OpenAI while it works on a request. Password fields it finds are blacked out first, but it can miss some, so close anything private. It doesn't type passwords. You fill those in yourself.
+
+## Build
+
+Needs macOS 26, Xcode, and the ChatGPT app or Codex CLI, signed in.
+
+```bash
+./build.sh
+```
+
+This installs Avela in Applications. macOS then asks for Accessibility, Screen Recording and the microphone. Each new build has to be allowed again.
+
+## Test
+
+```bash
+swift test
+```

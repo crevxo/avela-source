@@ -1,0 +1,784 @@
+import AppKit
+import ApplicationServices
+import Carbon.HIToolbox
+
+/// Moves the pointer and presses keys. Stopping throws CancellationError, after
+/// everything that was held down is let go.
+final class Hands: @unchecked Sendable {
+    /// Marks our own events, so they aren't taken for the person's.
+    static let mark: Int64 = 0x486F_7665_72
+
+    static var allowed: Bool { AXIsProcessTrusted() }
+    static func ask() {
+        _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+    }
+
+    private let source: CGEventSource?
+
+    init() {
+        // A private state keeps keys the person is holding out of our shortcuts.
+        source = CGEventSource(stateID: .privateState)
+        source?.userData = Self.mark
+        // By default macOS ignores the real mouse and keyboard briefly after such an event.
+        source?.localEventsSuppressionInterval = 0
+    }
+
+    // MARK: Doing
+
+    /// Returns a sentence for the AI when there is something to tell it.
+    func perform(_ step: Step, on area: CGRect, stop: @escaping @Sendable () -> Bool) async throws -> String? {
+        if step.action.draws { return nil }
+        try check(stop)
+        if step.action == .open { return try await open(step.text ?? "", stop) }
+        if step.action == .wait {
+            try await pause(1, stop)
+            return nil
+        }
+        guard Self.allowed else {
+            throw Trouble("Avela can't use the mouse and keyboard yet. Allow it in System Settings under Accessibility.")
+        }
+        let place = Self.point(step.x, step.y, on: area)
+        switch step.action {
+        case .move:
+            try await glide(to: needed(place), stop)
+        case .click:
+            try await click(needed(place), .left, stop)
+        case .doubleClick:
+            try await click(needed(place), .left, times: 2, stop)
+        case .rightClick:
+            try await click(needed(place), .right, stop)
+        case .drag:
+            try await drag(from: needed(place), to: needed(Self.point(step.tx, step.ty, on: area)), stop)
+        case .scroll:
+            let home = place == nil ? nil : try await borrow(stop)
+            defer { giveBack(home) }
+            if let place {
+                mouse(.mouseMoved, place)
+                try await pause(0.008, stop)
+            }
+            try await scroll(step.dy ?? 0, stop)
+        case .press:
+            try await press(step.text ?? "", stop)
+        case .type:
+            try await type(step.text ?? "", stop)
+        case .open, .wait, .password, .note, .sketch, .arrow, .clear:
+            break
+        }
+        return nil
+    }
+
+    /// From 0...1000 to global points. Stays on the screen's last pixel at 1000,
+    /// because the next one belongs to the screen beside it.
+    static func point(_ x: Double?, _ y: Double?, on area: CGRect) -> CGPoint? {
+        guard let x, let y else { return nil }
+        func along(_ value: Double, _ start: Double, _ length: Double) -> Double {
+            start + max(0, min(length - 1, value / 1000 * length))
+        }
+        return CGPoint(x: along(x, area.minX, area.width), y: along(y, area.minY, area.height))
+    }
+    private func needed(_ point: CGPoint?) throws -> CGPoint {
+        guard let point else { throw Trouble("That step needs a position on the screen.") }
+        return point
+    }
+
+    private func check(_ stop: () -> Bool) throws {
+        if stop() || Task.isCancelled { throw CancellationError() }
+    }
+    /// Sleeps in short pieces, so stopping never waits long.
+    private func pause(_ seconds: Double, _ stop: () -> Bool) async throws {
+        let end = ContinuousClock.now + .seconds(seconds)
+        try check(stop)
+        while true {
+            let left = ContinuousClock.now.duration(to: end)
+            if left <= .zero { return }
+            try await Task.sleep(for: min(left, .milliseconds(20)))
+            try check(stop)
+        }
+    }
+
+    // MARK: Mouse
+
+    private func mouse(_ kind: CGEventType, _ point: CGPoint, _ button: CGMouseButton = .left, count: Int64 = 0) {
+        guard let event = CGEvent(mouseEventSource: source, mouseType: kind, mouseCursorPosition: point, mouseButton: button)
+        else { return }
+        if count > 0 { event.setIntegerValueField(.mouseEventClickState, value: count) }
+        post(event, [])
+    }
+    private func post(_ event: CGEvent, _ flags: CGEventFlags) {
+        event.flags = flags
+        event.setIntegerValueField(.eventSourceUserData, value: Self.mark)
+        event.post(tap: .cghidEventTap)
+    }
+
+    enum Speed: String, CaseIterable {
+        case relaxed = "Relaxed", fast = "Fast", instant = "Instant"
+        static var chosen: Speed {
+            get { UserDefaults.standard.string(forKey: "mouse").flatMap(Speed.init) ?? .fast }
+            set { UserDefaults.standard.set(newValue.rawValue, forKey: "mouse") }
+        }
+    }
+    /// How long the pointer is on its way.
+    static func glideTime(_ distance: Double, _ speed: Speed = .chosen) -> Double {
+        guard distance >= 1 else { return 0 }
+        return switch speed {
+        case .relaxed: min(0.32, 0.16 + distance / 8000)
+        case .fast: min(0.09, 0.035 + distance / 30000)
+        case .instant: 0
+        }
+    }
+    private func glide(to end: CGPoint, as kind: CGEventType = .mouseMoved, from: CGPoint? = nil, _ stop: () -> Bool) async throws {
+        let start = from ?? CGEvent(source: nil)?.location ?? end
+        let time = Self.glideTime(hypot(end.x - start.x, end.y - start.y))
+        let began = ContinuousClock.now
+        while time > 0 {
+            try check(stop)
+            let part = began.duration(to: .now) / .seconds(time)
+            if part >= 1 { break }
+            let eased = 1 - pow(1 - part, 3)
+            mouse(kind, CGPoint(x: start.x + (end.x - start.x) * eased, y: start.y + (end.y - start.y) * eased))
+            try await Task.sleep(for: .milliseconds(8))
+        }
+        try check(stop)
+        mouse(kind, end)
+    }
+
+    /// Borrows the pointer for the click alone and puts it back. macOS has only
+    /// one, and most apps ignore a click that comes without it.
+    private func click(_ point: CGPoint, _ button: CGMouseButton, times: Int64 = 1, _ stop: () -> Bool) async throws {
+        let (down, up): (CGEventType, CGEventType) =
+            button == .left ? (.leftMouseDown, .leftMouseUp) : (.rightMouseDown, .rightMouseUp)
+        try await bringForward(at: point, stop)
+        let home = try await borrow(stop)
+        defer { giveBack(home) }
+        mouse(.mouseMoved, point)
+        // Some controls only take a click after they noticed the pointer.
+        try await pause(0.008, stop)
+        for count in 1...times {
+            if count > 1 { try await pause(0.03, stop) }
+            mouse(down, point, button, count: count)
+            defer { mouse(up, point, button, count: count) }
+            try await pause(0.014, stop)
+        }
+    }
+    /// Waits while the person holds a mouse button, or their drag would end here.
+    private func borrow(_ stop: () -> Bool) async throws -> CGPoint? {
+        let held = { CGEventSource.buttonState(.combinedSessionState, button: .left) || CGEventSource.buttonState(.combinedSessionState, button: .right) }
+        for _ in 0..<150 where held() { try await pause(0.02, stop) }
+        if held() { throw Trouble("The person is holding a mouse button. Wait and try again.") }
+        return CGEvent(source: nil)?.location
+    }
+    private func giveBack(_ home: CGPoint?) {
+        guard let home else { return }
+        CGWarpMouseCursorPosition(home)
+        // Without this the real mouse would be stuck for a moment.
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+    /// The first click in a window that isn't in use only brings it forward, and
+    /// the app never hears of it. So bring it forward first.
+    private func bringForward(at point: CGPoint, _ stop: () -> Bool) async throws {
+        guard let owner = Self.owners(at: point).first, let front = Self.front, owner != front.processIdentifier,
+              let app = NSRunningApplication(processIdentifier: owner), app.activationPolicy == .regular
+        else { return }
+        let element = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        var hit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(element, Float(point.x), Float(point.y), &hit) == .success, let hit,
+           let window = Self.element(hit, kAXWindowAttribute) {
+            AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        }
+        AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        for _ in 0..<20 where Self.front?.processIdentifier != owner { try await pause(0.02, stop) }
+        try await pause(0.04, stop)
+    }
+
+    private func drag(from start: CGPoint, to end: CGPoint, _ stop: () -> Bool) async throws {
+        try await bringForward(at: start, stop)
+        let home = try await borrow(stop)
+        defer { giveBack(home) }
+        try await glide(to: start, stop)
+        try await pause(0.03, stop)
+        mouse(.leftMouseDown, start, count: 1)
+        do {
+            try await pause(0.12, stop)
+            try await glide(to: end, as: .leftMouseDragged, from: start, stop)
+            // Give the target time to notice before letting go.
+            try await pause(0.12, stop)
+        } catch {
+            // Letting go halfway would drop it there. Back at the start, it stays where it was.
+            mouse(.leftMouseDragged, start)
+            mouse(.leftMouseUp, start, count: 1)
+            throw error
+        }
+        mouse(.leftMouseUp, end, count: 1)
+    }
+
+    private func scroll(_ distance: Int, _ stop: () -> Bool) async throws {
+        var left = distance
+        while left != 0 {
+            try check(stop)
+            let part = max(-120, min(120, left))
+            left -= part
+            // The system counts up as positive.
+            if let event = CGEvent(
+                scrollWheelEvent2Source: source, units: .pixel, wheelCount: 1, wheel1: Int32(-part), wheel2: 0, wheel3: 0
+            ) { post(event, []) }
+            try await Task.sleep(for: .milliseconds(8))
+        }
+    }
+
+    // MARK: Keyboard
+
+    private func key(_ code: CGKeyCode, down: Bool, _ flags: CGEventFlags = []) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
+        post(event, flags.union(Keys.extra(code)))
+    }
+
+    private func press(_ text: String, _ stop: () -> Bool) async throws {
+        var parts = try Steps.shortcut(text).components(separatedBy: "+")
+        // "cmd++" splits into cmd and two empty parts.
+        if parts.last == "" { parts = parts.dropLast(2) + ["+"] }
+        let name = parts.removeLast()
+        let command = parts.contains("cmd")
+        let writes = Keys.named[name] == nil || name == "space"
+        // One letter at a time is still typing, and so is pasting.
+        if (writes && !command && !parts.contains("ctrl")) || (command && name == "v") { try refuseSecrets() }
+
+        let code: CGKeyCode
+        if let named = Keys.named[name] {
+            code = named
+        } else {
+            let found = await MainActor.run { Keys.find(name, command: command) }
+            guard let found else { throw Trouble("This keyboard has no key for \(name).") }
+            code = found.code
+            if found.shift, !parts.contains("shift") { parts.append("shift") }
+        }
+        try check(stop)
+        var flags = CGEventFlags()
+        var held: [CGKeyCode] = []
+        defer {
+            for modifier in held.reversed() {
+                flags.remove(Keys.flags[modifier] ?? [])
+                key(modifier, down: false, flags)
+            }
+        }
+        for part in parts {
+            guard let modifier = Keys.modifiers[part] else { continue }
+            flags.formUnion(Keys.flags[modifier] ?? [])
+            held.append(modifier)
+            key(modifier, down: true, flags)
+        }
+        if !held.isEmpty { try await pause(0.01, stop) }
+        key(code, down: true, flags)
+        defer { key(code, down: false, flags) }
+        try await pause(0.012, stop)
+    }
+
+    enum Piece: Equatable { case text(String), key(CGKeyCode) }
+    /// Short runs of whole characters, with Return and Tab as real keys.
+    /// macOS cuts off longer runs in a single event.
+    static func pieces(_ text: String) -> [Piece] {
+        var pieces: [Piece] = [], run = ""
+        func flush() {
+            if !run.isEmpty { pieces.append(.text(run)) }
+            run = ""
+        }
+        for character in text {
+            if character.isNewline || character == "\t" {
+                flush()
+                pieces.append(.key(CGKeyCode(character == "\t" ? kVK_Tab : kVK_Return)))
+                continue
+            }
+            if run.utf16.count + character.utf16.count > 16 { flush() }
+            run.append(character)
+        }
+        flush()
+        return pieces
+    }
+
+    private func type(_ text: String, _ stop: () -> Bool) async throws {
+        try refuseSecrets()
+        var front = Self.front?.processIdentifier
+        for piece in Self.pieces(text) {
+            try check(stop)
+            guard Self.front?.processIdentifier == front else {
+                throw Trouble("Another app came to the front, so the typing stopped partway. Look before going on.")
+            }
+            if IsSecureEventInputEnabled() { try refuseSecrets() }
+            switch piece {
+            case .text(let run):
+                let units = Array(run.utf16)
+                for down in [true, false] {
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
+                    event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+                    post(event, [])
+                }
+                try await pause(0.008, stop)
+            case .key(let code):
+                key(code, down: true)
+                key(code, down: false)
+                // These can move on to a password field or another app.
+                try await pause(0.035, stop)
+                try refuseSecrets()
+                front = Self.front?.processIdentifier
+            }
+        }
+    }
+
+    private func refuseSecrets() throws {
+        if let app = Self.front, app.processIdentifier != getpid() {
+            let element = AXUIElementCreateApplication(app.processIdentifier)
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            if let focused = Self.element(element, kAXFocusedUIElementAttribute),
+               Self.string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole {
+                throw Trouble("That's a password field. The person has to fill it in themselves.")
+            }
+        }
+        if IsSecureEventInputEnabled() {
+            throw Trouble("An app is protecting the keyboard, as password fields do. The person has to type this themselves.")
+        }
+    }
+
+    // MARK: Apps
+
+    private static var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
+
+    private func open(_ text: String, _ stop: () -> Bool) async throws -> String? {
+        let setup = NSWorkspace.OpenConfiguration()
+        setup.activates = true
+        if text.contains("/") || text.contains(":") {
+            guard let url = Steps.web(text) else { throw Trouble("Only apps and https addresses can be opened.") }
+            _ = try await NSWorkspace.shared.open(url, configuration: setup)
+            return "Opened \(url.host() ?? "the page") in the browser."
+        }
+        let apps = Self.apps()
+        let name = Self.clean(text)
+        let url: URL
+        if ["browser", "web browser", "default browser"].contains(name), let web = URL(string: "https://example.com"),
+           let browser = NSWorkspace.shared.urlForApplication(toOpen: web) {
+            url = browser
+        } else {
+            let found = Self.match(name, among: Array(apps.keys))
+            guard let first = found.first, let app = apps[first] else {
+                throw Trouble("There's no app called \(text) on this Mac.")
+            }
+            guard found.count == 1 else {
+                throw Trouble("Several apps fit \(text): \(found.prefix(6).joined(separator: ", ")). Give the full name.")
+            }
+            url = app
+        }
+        try check(stop)
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: setup)
+        // Keys sent before it's in front would go to the app that was there.
+        for _ in 0..<100 where Self.front?.processIdentifier != app.processIdentifier { try await pause(0.03, stop) }
+        let title = url.deletingPathExtension().lastPathComponent
+        return Self.front?.processIdentifier == app.processIdentifier
+            ? "\(title) is in front." : "\(title) was opened but isn't in front yet."
+    }
+
+    /// Installed apps by name, and running ones that live somewhere else.
+    private static func apps() -> [String: URL] {
+        let files = FileManager.default
+        var found: [String: URL] = [:]
+        func add(_ folder: URL, deeper: Bool) {
+            let items = (try? files.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: .skipsHiddenFiles)) ?? []
+            for item in items {
+                if item.pathExtension.lowercased() == "app" {
+                    let name = item.deletingPathExtension().lastPathComponent
+                    if found[name] == nil { found[name] = item }
+                } else if deeper, (try? item.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    add(item, deeper: false)
+                }
+            }
+        }
+        let home = files.homeDirectoryForCurrentUser.appending(path: "Applications").path
+        for path in ["/Applications", "/System/Applications", home] { add(URL(filePath: path), deeper: true) }
+        found["Finder"] = URL(filePath: "/System/Library/CoreServices/Finder.app")
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular {
+            if let name = app.localizedName, let url = app.bundleURL, found[name] == nil { found[name] = url }
+        }
+        return found
+    }
+
+    static func clean(_ name: String) -> String {
+        var name = name.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        for ending in [".app", " app"] where name.hasSuffix(ending) { name.removeLast(ending.count) }
+        return ["vs code": "visual studio code", "vscode": "visual studio code", "system preferences": "system settings"][name] ?? name
+    }
+    /// The app with that name, or else every app with those words in its name.
+    static func match(_ name: String, among names: [String]) -> [String] {
+        let wanted = clean(name)
+        guard !wanted.isEmpty else { return [] }
+        if let exact = names.first(where: { clean($0) == wanted }) { return [exact] }
+        return names.filter { " \(clean($0)) ".contains(" \(wanted) ") }.sorted()
+    }
+
+    // MARK: Looking at controls
+
+    /// The app under a point doesn't answer, so nobody knows what a click would do.
+    func silent(at point: CGPoint) -> Bool {
+        guard Self.allowed, let owner = Self.owners(at: point).first else { return false }
+        let app = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(app, 0.6)
+        var hit: AXUIElement?
+        return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .cannotComplete
+    }
+    /// The control under a point. The role is the accessibility one, such as
+    /// AXButton. Values are never read, because they can be private.
+    func target(at point: CGPoint) -> (role: String, name: String)? {
+        guard Self.allowed else { return nil }
+        for owner in Self.owners(at: point).prefix(4) {
+            let app = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(app, 0.25)
+            var hit: AXUIElement?
+            switch AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) {
+            case .success:
+                guard let hit else { continue }
+                // Some apps keep an empty window over everything, like the Dock.
+                let role = Self.string(hit, kAXRoleAttribute)
+                if role == kAXApplicationRole || role == kAXWindowRole, Self.name(hit).isEmpty { continue }
+                return Self.control(hit)
+            case .cannotComplete:
+                // The app on top is busy. What's below it isn't what a click would reach.
+                return nil
+            default:
+                continue
+            }
+        }
+        return nil
+    }
+
+    /// Apps with a window at a point, from front to back. Asking the whole system
+    /// instead would run AppKit on this thread when one of our own windows is there.
+    private static func owners(at point: CGPoint) -> [pid_t] {
+        let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        var found: [pid_t] = []
+        for window in list {
+            guard var owner = window[kCGWindowOwnerPID as String] as? pid_t, owner != getpid(),
+                  (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  CGRect(dictionaryRepresentation: bounds)?.contains(point) == true
+            else { continue }
+            // The menu bar's window belongs to the system, but its items to the app in front.
+            if window[kCGWindowOwnerName as String] as? String == "Window Server" {
+                guard let front, front.processIdentifier != getpid() else { continue }
+                owner = front.processIdentifier
+            }
+            if !found.contains(owner) { found.append(owner) }
+        }
+        return found
+    }
+
+    private static let pressable: Set<String> = [
+        "AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton", "AXPopUpButton",
+        "AXCheckBox", "AXRadioButton", "AXDockItem",
+    ]
+    private static let containers: Set<String> = [
+        "AXWindow", "AXApplication", "AXSheet", "AXWebArea", "AXScrollArea", "AXSplitGroup", "AXTabGroup",
+        "AXList", "AXTable", "AXOutline", "AXToolbar", "AXMenu", "AXMenuBar",
+    ]
+    private static let writable: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+
+    /// A hit often lands on the label or icon inside a button, so look a few levels up.
+    private static func control(_ hit: AXUIElement) -> (role: String, name: String)? {
+        var element = hit
+        var named: (role: String, name: String)?
+        for _ in 0..<5 {
+            AXUIElementSetMessagingTimeout(element, 0.25)
+            // What a page, list or window is called says nothing about the thing in it.
+            guard let role = string(element, kAXRoleAttribute), !containers.contains(role) else { break }
+            let name = name(element)
+            if writable.contains(role) { return (role, name) }
+            if pressable.contains(role), !name.isEmpty { return (role, name) }
+            if named == nil, !name.isEmpty { named = (role, name) }
+            guard let parent = Self.element(element, kAXParentAttribute) else { break }
+            element = parent
+        }
+        return named
+    }
+    private static func name(_ element: AXUIElement) -> String {
+        for attribute in [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute] {
+            if let text = string(element, attribute)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                return String(text.prefix(200))
+            }
+        }
+        return ""
+    }
+    private static func value(_ element: AXUIElement, _ attribute: String) -> CFTypeRef? {
+        var value: CFTypeRef?
+        return AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success ? value : nil
+    }
+    private static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+        value(element, attribute) as? String
+    }
+    private static func element(_ element: AXUIElement, _ attribute: String) -> AXUIElement? {
+        guard let value = value(element, attribute), CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
+        return (value as! AXUIElement)
+    }
+
+    // MARK: Danger
+
+    /// A second opinion on the AI's own effect. It can only make it stronger.
+    /// Ask right before the step runs, because it goes by what's on the screen now.
+    func danger(_ step: Step, on area: CGRect) -> Step.Effect {
+        let app = Self.front?.bundleIdentifier ?? ""
+        var found = Step.Effect.none
+        switch step.action {
+        case .click, .doubleClick:
+            if let point = Self.point(step.x, step.y, on: area), let target = target(at: point),
+               !Self.writable.contains(target.role) {
+                found = Self.effect(named: target.name)
+            }
+        case .drag:
+            if let point = Self.point(step.tx, step.ty, on: area), let target = target(at: point),
+               target.role == "AXDockItem", ["trash", "bin"].contains(target.name.lowercased()) {
+                found = .delete
+            }
+        case .press:
+            found = Self.effect(pressing: step.text ?? "", in: app)
+        case .type:
+            found = Self.effect(typing: step.text ?? "", in: app)
+        default:
+            break
+        }
+        return Self.stronger(step.effect, found)
+    }
+
+    private static let strength: [Step.Effect] = [.none, .agree, .move, .send, .run, .delete, .pay]
+    static func stronger(_ a: Step.Effect, _ b: Step.Effect) -> Step.Effect {
+        strength.firstIndex(of: a)! >= strength.firstIndex(of: b)! ? a : b
+    }
+
+    private static let words: [(Step.Effect, [String])] = [
+        (.pay, [
+            "pay", "buy", "purchase", "order now", "place order", "place your order", "place my order", "submit order",
+            "confirm order", "complete order", "complete your order", "confirm payment", "submit payment", "complete payment",
+            "confirm purchase", "complete purchase", "confirm and pay", "subscribe", "donate", "book now", "send money",
+        ]),
+        (.delete, [
+            "delete", "remove", "erase", "empty trash", "empty bin", "move to trash", "move to bin", "discard", "uninstall",
+            "don't save", "clear history", "clear all history",
+        ]),
+        (.send, ["send", "post", "publish", "submit", "tweet"]),
+        (.agree, ["agree", "i agree", "accept terms", "accept the terms", "accept and", "accept &", "install", "allow", "authorize"]),
+    ]
+    /// What a control's name says it does. The name has to be one of the words or start with it.
+    static func effect(named name: String) -> Step.Effect {
+        var name = name.lowercased().replacing("’", with: "'").split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        for opener in ["yes, ", "ok, "] where name.hasPrefix(opener) { name.removeFirst(opener.count) }
+        // Longer ones are headlines and messages. The others only sound like it.
+        if name.count > 60 || name.contains("cookies") { return .none }
+        if ["send to back", "send backward", "post office"].contains(where: name.hasPrefix) { return .none }
+        for (effect, words) in words {
+            for word in words where name.hasPrefix(word) {
+                let next = name.dropFirst(word.count).first
+                if next == nil || !(next!.isLetter || next!.isNumber) { return effect }
+            }
+        }
+        return .none
+    }
+
+    private static func terminal(_ app: String) -> Bool {
+        let app = app.lowercased()
+        return ["terminal", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper", "tabby", "cmux"]
+            .contains(where: app.contains)
+    }
+    private static func messenger(_ app: String) -> Bool {
+        let app = app.lowercased()
+        return ["mobilesms", "whatsapp", "telegram", "signal", "slack", "discord", "messenger", "teams"]
+            .contains(where: app.contains)
+    }
+    static func effect(typing text: String, in app: String) -> Step.Effect {
+        guard text.contains(where: \.isNewline) else { return .none }
+        return terminal(app) ? .run : messenger(app) ? .send : .none
+    }
+    static func effect(pressing text: String, in app: String) -> Step.Effect {
+        guard let keys = try? Steps.shortcut(text) else { return .none }
+        if keys == "return" { return effect(typing: "\n", in: app) }
+        let held = keys.split(separator: "+")
+        switch app {
+        case "com.apple.finder" where held.contains("cmd") && ["delete", "forwarddelete"].contains(held.last): return .delete
+        case "com.apple.mail" where ["cmd+return", "shift+cmd+d"].contains(keys): return .send
+        default: return .none
+        }
+    }
+}
+
+// MARK: - Keys
+
+/// Where keys are. A shortcut goes by the letter on the key, and a French
+/// keyboard has Q where a US one has A.
+enum Keys {
+    static let named: [String: CGKeyCode] = [
+        "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "forwarddelete": 117,
+        "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "left": 123, "right": 124, "down": 125, "up": 126,
+        "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
+        "f11": 103, "f12": 111,
+    ]
+    static let modifiers: [String: CGKeyCode] = ["cmd": 55, "shift": 56, "alt": 58, "ctrl": 59]
+    static let flags: [CGKeyCode: CGEventFlags] = [55: .maskCommand, 56: .maskShift, 58: .maskAlternate, 59: .maskControl]
+
+    /// A real keyboard sets these for its arrows and function keys, and some shortcuts check for them.
+    static func extra(_ code: CGKeyCode) -> CGEventFlags {
+        switch code {
+        case 123...126: [.maskSecondaryFn, .maskNumericPad]
+        case 96...122: .maskSecondaryFn
+        default: []
+        }
+    }
+
+    private static let us: [Character: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13, "e": 14,
+        "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25, "7": 26, "-": 27,
+        "8": 28, "0": 29, "]": 30, "o": 31, "u": 32, "[": 33, "i": 34, "p": 35, "l": 37, "j": 38, "'": 39, "k": 40, ";": 41,
+        "\\": 42, ",": 43, "/": 44, "n": 45, "m": 46, ".": 47, "`": 50,
+    ]
+    private static let shifted = Dictionary(uniqueKeysWithValues: zip("!@#$%^&*()+_{}|:\"<>?~", "1234567890=-[]\\;',./`"))
+
+    typealias Place = (code: CGKeyCode, shift: Bool)
+
+    static func usual(_ key: String) -> Place? {
+        guard key.count == 1, let character = key.first else { return nil }
+        if let code = us[character] { return (code, false) }
+        return shifted[character].flatMap { us[$0] }.map { ($0, true) }
+    }
+    /// `typed` says what a place on the keyboard writes with Shift or Command held.
+    static func find(_ key: String, command: Bool, typed: (CGKeyCode, Int) -> String?) -> Place? {
+        let usual = usual(key)
+        // Apps expect Command with a plain digit, even where digits need Shift.
+        if command, key.count == 1, key.first?.isNumber == true { return usual }
+        let places = (usual.map { [$0.code] } ?? []) + (0...50).filter { ![36, 48, 49].contains($0) }
+        // Some layouts switch to other letters while Command is down.
+        for (state, shift) in [(command ? cmdKey : 0, false), (shiftKey, true)] {
+            if let code = places.first(where: { typed($0, state)?.lowercased() == key }) { return (code, shift) }
+        }
+        return usual
+    }
+
+    /// macOS only lets the main thread ask for the keyboard layout.
+    @MainActor static func find(_ key: String, command: Bool) -> Place? {
+        guard let input = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue(),
+              let property = TISGetInputSourceProperty(input, kTISPropertyUnicodeKeyLayoutData)
+        else { return usual(key) }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue() as Data
+        return data.withUnsafeBytes { bytes in
+            guard let layout = bytes.bindMemory(to: UCKeyboardLayout.self).baseAddress else { return usual(key) }
+            return find(key, command: command) { code, state in
+                var dead: UInt32 = 0, length = 0
+                var text = [UniChar](repeating: 0, count: 4)
+                let result = UCKeyTranslate(
+                    layout, code, UInt16(kUCKeyActionDisplay), UInt32(state >> 8), UInt32(LMGetKbdType()),
+                    OptionBits(kUCKeyTranslateNoDeadKeysMask), &dead, text.count, &length, &text
+                )
+                return result == noErr && length > 0 ? String(utf16CodeUnits: text, count: length) : nil
+            }
+        }
+    }
+}
+
+// MARK: - Takeover
+
+/// Notices when the person types or clicks while the agent acts. Moving the mouse
+/// doesn't count. Set the closures before `start`. They run on a thread of their
+/// own. It listens until `stop`.
+final class Takeover: @unchecked Sendable {
+    enum Act: Sendable { case key, tab, click, escape }
+    var onPerson: (@Sendable (Act) -> Void)?
+    var onEscapeTwice: (@Sendable () -> Void)?
+
+    private let lock = NSLock()
+    private var tap: CFMachPort?
+    private var loop: CFRunLoop?
+    private var monitor: Any?
+    private var running = false
+    private var lastEscape = -Double.infinity
+
+    func start() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !running else { return }
+        running = true
+        lastEscape = -.infinity
+        if !listen() { watch() }
+    }
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        running = false
+        if let tap { CFMachPortInvalidate(tap) }
+        if let loop { CFRunLoopStop(loop) }
+        tap = nil
+        loop = nil
+        let old = monitor
+        monitor = nil
+        if let old { DispatchQueue.main.async { NSEvent.removeMonitor(old) } }
+    }
+
+    private func listen() -> Bool {
+        // Without permission, creating a tap would make macOS ask for it.
+        guard AXIsProcessTrusted() || CGPreflightListenEventAccess() else { return false }
+        let kinds: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+        let mask = kinds.reduce(CGEventMask(0)) { $0 | 1 << $1.rawValue }
+        let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly, eventsOfInterest: mask,
+            callback: { _, type, event, me in
+                if let me { Unmanaged<Takeover>.fromOpaque(me).takeUnretainedValue().heard(type, event) }
+                return Unmanaged.passUnretained(event)
+            },
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        )
+        guard let port, let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return false }
+        tap = port
+        let ready = DispatchSemaphore(value: 0)
+        // The thread keeps self alive for as long as the tap can call it.
+        let thread = Thread {
+            self.loop = CFRunLoopGetCurrent()
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
+            ready.signal()
+            CFRunLoopRun()
+            withExtendedLifetime(self) {}
+        }
+        thread.name = "Avela takeover"
+        thread.qualityOfService = .userInteractive
+        thread.start()
+        ready.wait()
+        return true
+    }
+    private func watch() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard self.running, self.monitor == nil else { return }
+            self.monitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown]
+            ) { [weak self] event in
+                if let event = event.cgEvent { self?.heard(event.type, event) }
+            }
+        }
+    }
+
+    private func heard(_ type: CGEventType, _ event: CGEvent) {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            lock.lock()
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            lock.unlock()
+            return
+        }
+        let press = type == .keyDown
+        saw(
+            key: press ? event.getIntegerValueField(.keyboardEventKeycode) : nil,
+            again: press && event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            mark: event.getIntegerValueField(.eventSourceUserData),
+            at: ProcessInfo.processInfo.systemUptime
+        )
+    }
+    /// `key` is nil for a click. `again` is a key that's still held.
+    func saw(key: Int64?, again: Bool = false, mark: Int64 = 0, at time: Double) {
+        guard mark != Hands.mark, !again else { return }
+        onPerson?(key == nil ? .click : key == Int64(kVK_Escape) ? .escape : key == Int64(kVK_Tab) ? .tab : .key)
+        guard key == Int64(kVK_Escape) else { return lastEscape = -.infinity }
+        let twice = time - lastEscape <= 1
+        lastEscape = twice ? -.infinity : time
+        if twice { onEscapeTwice?() }
+    }
+}

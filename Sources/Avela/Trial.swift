@@ -1,0 +1,151 @@
+import AppKit
+
+/// Runs one request from the command line and prints what happens when.
+/// Avela --try "Write hello on the screen"      or --try hands for input alone
+@MainActor
+final class Trial: NSObject {
+    private let host: AppDelegate, session: Session
+    private var clicks = 0
+    init(_ host: AppDelegate, _ session: Session) {
+        self.host = host
+        self.session = session
+    }
+    func run(_ text: String) {
+        Task { @MainActor in
+            if text == "scan" { return await scan() }
+            if text == "flight" { return await flight() }
+            if text == "hands" { await hands() } else { await ask(text) }
+            session.close()
+            NSApp.terminate(nil)
+        }
+    }
+    private func ask(_ text: String) async {
+        do { try await session.mind.warm() } catch { return print("warm:", error.localizedDescription) }
+        let start = Date()
+        func at() -> String { String(format: "%5.2fs", Date().timeIntervalSince(start)) }
+        setlinebuf(stdout)
+        // --answer tab or no: what to do when it asks. Otherwise time runs out.
+        let args = CommandLine.arguments, reply = args.firstIndex(of: "--answer").flatMap { args.count > $0 + 1 ? args[$0 + 1] : nil }
+        var asked: Date?
+        session.idle = args.contains("--idle")
+        session.trace = { steps, note in print(at(), steps.map { "\($0.action) \($0.control.map(String.init) ?? "place")" }, note) }
+        session.ask(text)
+        var last = "", cards = 0
+        while host.agent.working, Date().timeIntervalSince(start) < 45 {
+            let now = "\(host.agent.phase) “\(host.agent.label)”"
+            if now != last { print(at(), now); last = now }
+            if host.board.cards.count != cards { cards = host.board.cards.count; print(at(), "on screen:", host.board.cards.keys.sorted()) }
+            if let question = host.agent.question, asked == nil {
+                asked = .now
+                print(at(), "asks: \(question.words)")
+            }
+            if let since = asked, let question = host.agent.question, Date().timeIntervalSince(since) > 1.5, let reply {
+                asked = .distantFuture
+                if reply == "tab" { print(at(), "Tab taken:", session.review.rehearse()) } else if reply == "no" { question.answer(false) }
+            }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        print(at(), "ended")
+        for (id, card) in host.board.cards { print(id, card.drawing.kind) }
+        try? await Task.sleep(for: .seconds(2))
+    }
+    private final class Target: NSButton {
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    }
+    /// Clicks in a small panel of its own that never takes the keyboard.
+    private func hands() async {
+        let main = NSScreen.screens[0], bounds = main.area
+        let panel = FloatingPanel(size: CGSize(width: 260, height: 120))
+        panel.backgroundColor = .windowBackgroundColor
+        panel.setFrameOrigin(CGPoint(x: main.visibleFrame.minX + 60, y: main.visibleFrame.minY + 60))
+        let buttons = (0..<2).map { i in
+            let button = Target(title: "Test \(i + 1)", target: self, action: #selector(press))
+            button.frame = CGRect(x: 20 + i * 120, y: 44, width: 100, height: 32)
+            panel.contentView?.addSubview(button)
+            return button
+        }
+        panel.orderFrontRegardless()
+        try? await Task.sleep(for: .milliseconds(300))
+        let hands = Hands(), pointer = Avela.Pointer(), home = NSEvent.mouseLocation
+        let start = Date()
+        for i in 0..<10 {
+            let view = buttons[i % 2]
+            let spot = panel.convertPoint(toScreen: view.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+            var step = Step(action: .click)
+            step.x = (spot.x - bounds.minX) / bounds.width * 1000
+            step.y = (main.frame.maxY - spot.y) / bounds.height * 1000
+            await pointer.go(to: step.point(in: bounds)!)
+            pointer.press()
+            do {
+                let ready = step
+                _ = try await Task.detached { try await hands.perform(ready, on: bounds, stop: { false }) }.value
+            } catch { print("click failed:", error.localizedDescription) }
+        }
+        let time = Date().timeIntervalSince(start)
+        try? await Task.sleep(for: .milliseconds(150))
+        let now = NSEvent.mouseLocation
+        print("clicks that landed: \(clicks) of 10 in \(String(format: "%.2f", time))s, \(Int(600 / time)) a minute")
+        print("your pointer is \(Int(hypot(now.x - home.x, now.y - home.y))) points from where it was")
+        if let i = CommandLine.arguments.firstIndex(of: "--photo") {
+            let f = panel.frame, top = main.frame.maxY
+            let task = Process()
+            task.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            task.arguments = ["-x", "-R", "\(f.minX),\(top - f.maxY),\(f.width),\(f.height)", CommandLine.arguments[i + 1]]
+            try? task.run()
+            task.waitUntilExit()
+        }
+        panel.close()
+    }
+    /// Looks at the main screen, prints how long it takes, and clicks the control
+    /// named after --click. --photo keeps the part of the picture around it.
+    private func scan() async {
+        let screen = NSScreen.screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? NSScreen.screens[0], area = screen.area, args = CommandLine.arguments
+        func after(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.count > $0 + 1 ? args[$0 + 1] : nil } }
+        let start = Date(), found = await Scan.read(area), time = Date().timeIntervalSince(start)
+        print("controls:", found.controls.count, "password fields:", found.secrets.count, String(format: "%.0f ms", time * 1000))
+        let begin = Date()
+        if let shot = try? await Eyes().look(at: screen.display) {
+            print(String(format: "picture with everything: %.0f ms", Date().timeIntervalSince(begin) * 1000))
+            // Only the test window's own corner is kept.
+            if let path = after("--photo"), let image = NSBitmapImageRep(data: shot.jpeg)?.cgImage {
+                let k = Double(image.width) / area.width, v = screen.visibleFrame
+                let part = CGRect(x: (v.minX - screen.frame.minX + 40) * k, y: (screen.frame.maxY - v.minY - 40 - 198) * k, width: 360 * k, height: 198 * k)
+                try? NSBitmapImageRep(cgImage: image.cropping(to: part)!).representation(using: .png, properties: [:])?.write(to: URL(filePath: path))
+            }
+        }
+        if let name = after("--click") {
+            // The way a request does it: pick from the list, find it again, click.
+            guard let chosen = found.controls.first(where: { $0.name == name }), let now = chosen.find(in: await Scan.read(area).controls) else {
+                print("no control called", name)
+                return NSApp.terminate(nil)
+            }
+            var step = Step(action: .click)
+            step.x = (now.middle.x - area.minX) / area.width * 1000
+            step.y = (now.middle.y - area.minY) / area.height * 1000
+            let ready = step
+            do {
+                _ = try await Task.detached { try await Hands().perform(ready, on: area, stop: { false }) }.value
+                print("clicked control", now.id, "of", found.controls.count)
+            } catch { print("click failed:", error.localizedDescription) }
+        }
+        NSApp.terminate(nil)
+    }
+    /// Goes out and home once, so the way can be filmed.
+    private func flight() async {
+        // A plain backdrop, so nothing of the person's is in the film.
+        let screen = NSScreen.screens[0]
+        let back = FloatingPanel(size: CGSize(width: 460, height: screen.frame.height))
+        back.level = .floating
+        back.backgroundColor = NSColor(white: 0.13, alpha: 1)
+        back.setFrameOrigin(CGPoint(x: screen.frame.midX - 230, y: screen.frame.minY))
+        back.orderFrontRegardless()
+        host.bar.panel.orderOut(nil)
+        try? await Task.sleep(for: .milliseconds(1500))
+        host.bar.open()
+        try? await Task.sleep(for: .milliseconds(1100))
+        host.bar.close()
+        try? await Task.sleep(for: .milliseconds(800))
+        NSApp.terminate(nil)
+    }
+    @objc private func press() { clicks += 1 }
+}

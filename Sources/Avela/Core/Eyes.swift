@@ -1,0 +1,157 @@
+import CoreGraphics
+import Foundation
+import ImageIO
+import ScreenCaptureKit
+import UniformTypeIdentifiers
+
+/// Takes pictures of a screen for the AI.
+actor Eyes {
+    /// Long enough to read small text, short enough to send quickly.
+    static let longSide = 1440.0
+
+    static var allowed: Bool { CGPreflightScreenCaptureAccess() }
+    static func ask() { CGRequestScreenCaptureAccess() }
+
+    private var content: (value: SCShareableContent, at: ContinuousClock.Instant)?
+    private var looks: [CGDirectDisplayID: Look] = [:]
+
+    func look(at display: CGDirectDisplayID) async throws -> Shot {
+        guard Self.allowed else {
+            throw Trouble("Avela can't see the screen yet. Allow it in System Settings under Screen & System Audio Recording.")
+        }
+        let area = CGDisplayBounds(display)
+        guard !area.isEmpty else { throw Trouble("That screen isn't connected any more.") }
+        // Read before and after the picture, because a page can move in between.
+        async let early = Scan.read(area)
+        let raw = try await take(display, area)
+        let scan = await early
+        let late = scan.secrets.isEmpty ? Scan.Result() : await Scan.read(area, time: 0.12)
+        guard !scan.hidden, !late.hidden else {
+            throw Trouble("A password field is in use, so Avela isn't looking at the screen. Leave the field and try again.")
+        }
+        // Drawing the black boxes must not fail quietly.
+        guard let image = Self.cover(raw, scan.secrets + late.secrets, area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
+            throw Trouble("The picture of the screen didn't work. Try again.")
+        }
+        // Compare with the picture that set the look, so slow changes still add up.
+        let same = looks[display].flatMap { $0.matches(look) ? $0 : nil } ?? look
+        looks[display] = same
+        return Shot(jpeg: jpeg, area: area, display: display, look: same.hash, controls: scan.controls)
+    }
+    /// Only whether the screen looks as before. This picture never leaves here.
+    func glance(at display: CGDirectDisplayID) async throws -> Int {
+        let area = CGDisplayBounds(display)
+        guard Self.allowed, !area.isEmpty, let look = Look(try await take(display, area)) else {
+            throw Trouble("The picture of the screen didn't work. Try again.")
+        }
+        let same = looks[display].flatMap { $0.matches(look) ? $0 : nil } ?? look
+        looks[display] = same
+        return same.hash
+    }
+    private func take(_ display: CGDirectDisplayID, _ area: CGRect) async throws -> CGImage {
+        do {
+            return try await capture(display, area)
+        } catch {
+            // The list of screens may have been out of date. A second try gets a new one.
+            try Task.checkCancellation()
+            content = nil
+            return try await capture(display, area)
+        }
+    }
+    /// Paints over parts of a picture, given in global points from the top left.
+    static func cover(_ image: CGImage, _ parts: [CGRect], _ area: CGRect) -> CGImage? {
+        let parts = parts.map { $0.insetBy(dx: -4, dy: -4).intersection(area) }.filter { !$0.isNull && !$0.isEmpty }
+        if parts.isEmpty { return image }
+        let w = Double(image.width), h = Double(image.height)
+        guard let context = CGContext(
+            data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        for part in parts {
+            let x = (part.minX - area.minX) / area.width * w, y = (part.minY - area.minY) / area.height * h
+            let wide = part.width / area.width * w, tall = part.height / area.height * h
+            // Pictures count up from the bottom.
+            context.fill(CGRect(x: x, y: h - y - tall, width: wide, height: tall).integral)
+        }
+        return context.makeImage()
+    }
+
+    private func capture(_ display: CGDirectDisplayID, _ area: CGRect) async throws -> CGImage {
+        let (screen, own) = try await find(display, area)
+        // Leaving out the app instead of its windows also covers windows that open later.
+        let filter = SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: [])
+        let setup = SCStreamConfiguration()
+        let size = Self.size(for: area.size, scale: Double(filter.pointPixelScale))
+        setup.width = Int(size.width)
+        setup.height = Int(size.height)
+        setup.scalesToFit = true
+        setup.showsCursor = false
+        setup.colorSpaceName = CGColorSpace.sRGB
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: setup)
+    }
+
+    /// Asking for the list takes longer than the picture itself, so it's kept for a few seconds.
+    private func find(_ display: CGDirectDisplayID, _ area: CGRect) async throws -> (SCDisplay, [SCRunningApplication]) {
+        func pick(_ list: SCShareableContent) -> (SCDisplay, [SCRunningApplication])? {
+            guard let screen = list.displays.first(where: { $0.displayID == display }), screen.frame.size == area.size
+            else { return nil }
+            let me = ProcessInfo.processInfo.processIdentifier, id = Bundle.main.bundleIdentifier
+            let own = list.applications.filter { $0.processID == me || (id != nil && $0.bundleIdentifier == id) }
+            return (screen, own)
+        }
+        // Without our own app in it, the kept list may be from before the first window.
+        if let content, content.at.duration(to: .now) < .seconds(10), let found = pick(content.value), !found.1.isEmpty {
+            return found
+        }
+        let list = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        content = (list, .now)
+        guard let found = pick(list) else { throw Trouble("That screen can't be captured right now.") }
+        return found
+    }
+
+    /// Never larger than the screen's own pixels.
+    static func size(for points: CGSize, scale: Double) -> CGSize {
+        let long = max(points.width, points.height) * scale
+        let factor = scale * min(1, longSide / max(1, long))
+        return CGSize(width: max(1, (points.width * factor).rounded()), height: max(1, (points.height * factor).rounded()))
+    }
+
+    private static func jpeg(_ image: CGImage) -> Data? {
+        let data = NSMutableData()
+        guard let file = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(file, image, [kCGImageDestinationLossyCompressionQuality: 0.72] as CFDictionary)
+        return CGImageDestinationFinalize(file) ? data as Data : nil
+    }
+}
+
+/// A tiny gray copy of a picture. A blinking cursor barely changes it, a new window does.
+struct Look: Equatable {
+    static let columns = 64, rows = 40
+    let grays: [UInt8]
+    let hash: Int
+
+    init(grays: [UInt8]) {
+        self.grays = grays
+        // FNV-1a, because Swift's own hashes differ from launch to launch.
+        hash = Int(truncatingIfNeeded: grays.reduce(0xcbf2_9ce4_8422_2325 as UInt64) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 })
+    }
+    init?(_ image: CGImage) {
+        var grays = [UInt8](repeating: 0, count: Self.columns * Self.rows)
+        let drawn = grays.withUnsafeMutableBytes { bytes in
+            guard let context = CGContext(
+                data: bytes.baseAddress, width: Self.columns, height: Self.rows, bitsPerComponent: 8,
+                bytesPerRow: Self.columns, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue
+            ) else { return false }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: Self.columns, height: Self.rows))
+            return true
+        }
+        guard drawn else { return nil }
+        self.init(grays: grays)
+    }
+    func matches(_ other: Look) -> Bool {
+        grays.count == other.grays.count && zip(grays, other.grays).allSatisfy { abs(Int($0) - Int($1)) <= 6 }
+    }
+}
