@@ -52,6 +52,9 @@ final class Session {
     /// When Avela last asked them something. Short words are the answer to that.
     private var wondered: ContinuousClock.Instant?
     private var wondering: Bool { wondered.map { $0.duration(to: .now) < .seconds(90) } ?? false }
+    private let chats = Chats()
+    /// When this request began. A reply in a chat only counts after that.
+    private var askedAt = Date.now
     let review = Review()
     /// For trials: the steps and what came of them.
     var trace: (([Step], String) -> Void)?
@@ -340,6 +343,7 @@ final class Session {
         turn += 1
         let mine = turn
         Current.turn = mine
+        askedAt = .now
         // A guess isn't what they said yet.
         asked = guessed ? "" : text
         acted = false
@@ -512,6 +516,18 @@ final class Session {
                 notes.append("You turn off as soon as you are done. End with an empty message.")
                 continue
             }
+            if step.action == .openChat {
+                let url = try chats.link(step.id, step.text)
+                guard try await hands.show(url, stop: { Current.turn != mine }) else { throw Trouble("The Claude app isn't on this Mac, or doesn't open chats.") }
+                notes.append("The Claude app is in front. Look whether the right chat is open.")
+                changed = true
+                continue
+            }
+            if step.action.reads {
+                notes.append(try await look(in: step, mine))
+                try check(mine)
+                continue
+            }
             if step.action == .screen {
                 let all = NSScreen.screens
                 if all.count < 2 { notes.append("There is only one screen.") } else {
@@ -617,6 +633,18 @@ final class Session {
         }
         try check(mine)
         return (notes, changed)
+    }
+    /// What the chats on this Mac say. Reading them takes a moment, so not on the main thread.
+    private func look(in step: Step, _ mine: Int) async throws -> String {
+        let chats = chats, since = askedAt, stop: @Sendable () -> Bool = { Current.turn != mine || Task.isCancelled }
+        return try await Task.detached(priority: .userInitiated) {
+            switch step.action {
+            case .chats: try chats.find(step.text, stop: stop)
+            case .chat: try chats.show(step.id, step.text)
+            case .copy: try chats.copy(step.id, from: step.text, to: step.until)
+            default: try await chats.reply(step.id, since: since, stop: stop)
+            }
+        }.value
     }
     /// The screen after a step: once it has changed and then holds still. Some
     /// steps change nothing anyone can see, so don't wait long for that.

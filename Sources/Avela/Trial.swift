@@ -42,6 +42,18 @@ final class Trial: NSObject {
                 }
                 return NSApp.terminate(nil)
             }
+            // --try chats avela icon -chats YES: how long a search takes, and how much it finds.
+            if text == "chats" {
+                let words = CommandLine.arguments.drop { $0 != "chats" }.dropFirst().prefix { !$0.hasPrefix("-") }.joined(separator: " "), chats = Chats()
+                for ask in [nil, words] {
+                    let start = Date()
+                    do {
+                        let answer = try chats.find(ask, time: 60)
+                        print(ask ?? "newest", String(format: "%.2f s", Date().timeIntervalSince(start)), answer.count, "characters,", answer.split(separator: "\n").count { $0.hasPrefix("c") }, "chats", answer.contains("Not all") ? "(cut short)" : "")
+                    } catch { print(error.localizedDescription) }
+                }
+                return NSApp.terminate(nil)
+            }
             // Which screen it would work on now, and what it would be told of the others.
             if text == "screens" {
                 print("in use:", Windows.inUse() ?? .zero)

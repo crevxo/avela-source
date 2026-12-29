@@ -40,6 +40,7 @@ struct Settings: View {
     @State private var login = false
     @State private var menuBar = false
     @State private var updates = true
+    @State private var chats = Chats.on
     /// Some copies can't replace themselves.
     @State private var works = Updater.works
     @State private var newer: String?
@@ -96,6 +97,9 @@ struct Settings: View {
                 if newer != nil { Button("Update now", action: desk.update).buttonStyle(.bordered) }
                 Toggle("Automatic updates", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
             } }
+            if hasChats {
+                row("Claude Code chats", "Lets your AI read them") { Toggle("Claude Code chats", isOn: Binding { chats } set: { chats = $0; Chats.on = $0 }) }
+            }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
         }
         // The last row is taller than what is in it.
@@ -111,6 +115,7 @@ struct Settings: View {
         }
         .onReceive(look) { _ in refresh() }
     }
+    private let hasChats = FileManager.default.fileExists(atPath: NSHomeDirectory() + "/.claude/projects")
     private func refresh() {
         // The recommended one comes first. The others keep their order.
         maker = desk.maker()

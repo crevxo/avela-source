@@ -71,7 +71,7 @@ final class Hands: @unchecked Sendable {
             }
             slow = nil
             return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full)
-        case .open, .wait, .password, .screen, .note, .sketch, .arrow, .clear:
+        case .open, .wait, .password, .screen, .chats, .chat, .copy, .reply, .openChat, .note, .sketch, .arrow, .clear:
             break
         }
         return nil
@@ -355,6 +355,14 @@ final class Hands: @unchecked Sendable {
 
     private static var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
+    /// Opens a link in the app it belongs to and waits for that app. False without one.
+    func show(_ url: URL, stop: @escaping @Sendable () -> Bool) async throws -> Bool {
+        guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else { return false }
+        let setup = NSWorkspace.OpenConfiguration()
+        setup.activates = true
+        try await front(NSWorkspace.shared.open(url, configuration: setup), stop)
+        return true
+    }
     /// Waits until it is in front, but not forever.
     private func front(_ app: NSRunningApplication, _ stop: () -> Bool) async throws {
         slow = (app.processIdentifier, .now)

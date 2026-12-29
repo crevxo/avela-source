@@ -9,13 +9,20 @@ struct Step: Equatable, Sendable {
         case scroll, press, type, wait
         /// Moves the window in use, such as to the left half.
         case window
+        /// The person's own Claude Code chats: find some, read one, copy from it, and wait
+        /// for what comes back.
+        case chats, chat, copy, reply
+        /// Shows one of them in the Claude app, or a new one.
+        case openChat = "open_chat"
         /// Looks at another screen from now on.
         case screen
         /// The person signs in. Avela waits and never sees the password.
         case password
         case note, sketch, arrow, clear
+        /// Only reads files, so nothing on the screen changes.
+        var reads: Bool { [.chats, .chat, .copy, .reply].contains(self) }
         var draws: Bool { [.note, .sketch, .arrow, .clear].contains(self) }
-        var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen }
+        var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen && !reads }
     }
     /// What the step itself causes. Anything but `none` needs the person's yes.
     enum Effect: String, CaseIterable, Sendable { case none, send, pay, delete, move, run, agree }
@@ -30,6 +37,8 @@ struct Step: Equatable, Sendable {
     var w: Double?, h: Double?
     /// Text to type, a shortcut such as "cmd+t", an app's name or a note.
     var text: String?
+    /// The last words of what is copied. The first ones are in `text`.
+    var until: String?
     /// Scroll distance in points. Down is positive.
     var dy: Int?
     var id: String?

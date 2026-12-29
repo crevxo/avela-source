@@ -33,7 +33,8 @@ enum Steps {
             "description": """
                 open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. Avela off stops you listening, when the person wants you off. move: point without clicking. \
                 click, double_click, right_click: at x,y. drag: from x,y to tx,ty. scroll: by dy, at x,y if given. \
-                press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. type: text into the focused field. wait: one second. \
+                press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. \
+                chats: finds the person's Claude Code chats by the words in text, or lists the newest without text. chat: reads the one with that id, or only what has the words in text. copy: puts one message, such as c1-4, on the clipboard word for word, or the part from the first words in text to the last words in until. reply: waits for Claude's answer in that chat and gives it to you. open_chat: shows the chat with that id in the Claude app, or with id new an empty one that has text in its field. type: text into the focused field. wait: one second. \
                 password: the user signs in themselves, and it returns when they have. \
                 note: short text on the screen, top left at x,y. sketch: a line drawing in x,y,w,h. \
                 arrow: from x,y to tx,ty. clear: takes away the drawing with that id, or all of them without one.
@@ -66,13 +67,14 @@ enum Steps {
                 a line break presses Return. note: up to 1200 characters, line breaks for a list, ✓ in front of what's done.
                 """,
         ],
+        "until": ["type": "string", "description": "Only for copy: the last words of the part, exactly as written."],
         "dy": [
             "type": "integer", "minimum": -3000, "maximum": 3000,
             "description": "Scroll distance in points. Positive goes down.",
         ] as [String: Any],
         "id": [
             "type": "string", "pattern": "^[A-Za-z0-9_-]{1,40}$",
-            "description": "A short name for a note, sketch or arrow. Using it again updates that one in place.",
+            "description": "A short name for a note, sketch or arrow. Using it again updates that one in place. For chat, copy and reply: the id from chats, such as c1, or c1-4 for one message, or new for open_chat and reply.",
         ],
         "background": color("Behind a note's text"),
         "color": color("A note's text, or an arrow"),
@@ -189,6 +191,16 @@ enum Steps {
             step.text = place
         case .wait, .password, .screen:
             break
+        case .chats:
+            step.text = try fields.string("text").map { String($0.prefix(200)) }
+        case .openChat:
+            guard let id = try fields.string("id"), id == "new" || id.wholeMatch(of: #/[Cc][0-9]{1,4}/#) != nil else { throw fields.trouble("needs id as new, or as chats gave it, such as c1.") }
+            (step.id, step.text) = (id, try fields.string("text").map { String($0.prefix(8000)) })
+        case .reply where (try fields.string("id")) == "new":
+            step.id = "new"
+        case .chat, .copy, .reply:
+            guard let id = try fields.string("id"), id.wholeMatch(of: #/[Cc][0-9]{1,4}(?:-[0-9]{1,6})?/#) != nil else { throw fields.trouble("needs id as chats gave it, such as c1 or c1-4.") }
+            (step.id, step.text, step.until) = (id, try fields.string("text"), try fields.string("until"))
         case .note:
             (step.x, step.y) = try fields.point("x", "y")
             step.text = try fields.text(most: 1200)
@@ -364,6 +376,13 @@ enum Steps {
         such as which of several contacts is meant. Send, pay, delete, move or replace files, run commands, install, give \
         access or agree only when the user asked for it. Set the matching effect on the exact step that does it, also when a \
         key does it. The person is asked before that step runs, so don't ask as well. Never repeat a step they refused.
+
+        The person's chats with Claude Code are files, so use chats, chat and copy for them instead of the screen. Always copy \
+        and press cmd+v for a text that has to be the same, such as an essay, and never type it from memory. To write in such a \
+        chat, use open_chat with its id, click its message field, type and press return with effect send. For a new one use \
+        open_chat with id new and the message as text, look whether it is in the field, and press return with effect send. Then \
+        use reply with the same id and tell the person what Claude says. The chat keeps its own model and tools. When it asks \
+        for permission, that is for the person to decide. Chats on claude.ai aren't files, so read those on the screen.
 
         Let the result speak. Don't announce routine success, narrate steps or write a plan unless asked. When the screen \
         already shows the result, end with an empty message. A question that needs nothing from the Mac gets its answer right \
