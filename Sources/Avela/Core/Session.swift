@@ -73,8 +73,6 @@ final class Session {
     private var screen: NSScreen
     var currentScreen: () -> NSScreen? = { nil }
     var needsSetup: () -> Void = {}
-    /// Back into the Dock, and no longer listening.
-    var turnOff: () -> Void = {}
     var showSettings: () -> Void = {}
     /// Asked to turn off. It happens once the work is done.
     private var offWait = false
@@ -262,8 +260,7 @@ final class Session {
         // A request that runs without Live leaves its sound behind.
         if isLive, quick(words) != nil || Settings.wanted(words) || Self.isStop(words) || agent.question != nil && Self.answer(words) != nil { live.forget() }
         if let early, Self.bare(early) == said { return confirm(words) }
-        if Self.isOff(words) { return turnOff() }
-        if Self.isEnd(words) { return stop() }
+        if Self.isOff(words) || Self.isEnd(words) { return stop() }
         if agent.signingIn {
             if ["done", "go on", "continue", "i'm done", "im done", "okay", "ok", "i'm in"].contains(said) { signedIn = true }
             if !Self.isStop(words) { return }
@@ -331,7 +328,8 @@ final class Session {
             if early != nil || spent != nil { halt() }
             return Self.isClear(text) ? board.close() : showSettings()
         }
-        if !guessed, Self.isOff(text) { return turnOff() }
+        // The bar stays out. Only Put Away sends it to the Dock.
+        if !guessed, Self.isOff(text) { return stop() }
         guard Self.ready else { return needsSetup() }
         if !guessed {
             if !plain, task == nil || early != nil, let step = quick(text) { return run(step, text) }
@@ -828,7 +826,7 @@ final class Session {
         }
         if offWait {
             offWait = false
-            turnOff()
+            stop()
         }
     }
     /// Works on the screen with the window in use, wherever the mouse is.

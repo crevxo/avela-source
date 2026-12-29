@@ -31,7 +31,7 @@ enum Steps {
             "type": "string",
             "enum": Step.Action.allCases.map(\.rawValue),
             "description": """
-                open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. Avela off turns you off, when the person wants you gone. move: point without clicking. \
+                open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. Avela off stops you listening, when the person wants you off. move: point without clicking. \
                 click, double_click, right_click: at x,y. drag: from x,y to tx,ty. scroll: by dy, at x,y if given. \
                 press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. type: text into the focused field. wait: one second. \
                 password: the user signs in themselves, and it returns when they have. \
