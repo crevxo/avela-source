@@ -6,6 +6,7 @@ final class Session {
     private let agent: Agent, board: Board
     private(set) var mind = Session.thinker(.chosen)
     private static func thinker(_ maker: Maker) -> any Thinker {
+        if maker == .claudeCode, maker.isSetUp { return ClaudeCode(instructions: Steps.instructions, tool: Steps.schema, model: maker.savedModel) }
         if maker != .chatGPT, maker.isSetUp { return Keyed(maker, instructions: Steps.instructions, tool: Steps.schema) }
         let mind = Mind(instructions: Steps.instructions, tool: Steps.schema)
         mind.model = Maker.chatGPT.savedModel

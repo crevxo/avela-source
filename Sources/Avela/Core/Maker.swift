@@ -19,7 +19,7 @@ extension Mind: Thinker {
 
 /// Whose AI the person chose.
 enum Maker: String, CaseIterable, Sendable {
-    case chatGPT, claude, gemini, openAI, grok, openRouter, local, other
+    case chatGPT, claudeCode, claude, gemini, openAI, grok, openRouter, local, other
 
     static var chosen: Maker {
         get { UserDefaults.standard.string(forKey: "maker").flatMap(Maker.init) ?? .chatGPT }
@@ -28,7 +28,8 @@ enum Maker: String, CaseIterable, Sendable {
     var name: String {
         switch self {
         case .chatGPT: "ChatGPT plan"
-        case .claude: "Claude"
+        case .claudeCode: "Claude Code"
+        case .claude: "Claude API"
         case .gemini: "Gemini"
         case .openAI: "OpenAI API"
         case .grok: "Grok"
@@ -37,12 +38,30 @@ enum Maker: String, CaseIterable, Sendable {
         case .other: "Another service"
         }
     }
+    /// What it takes, in a few words.
+    var takes: String? {
+        switch self {
+        case .chatGPT: "No key needed"
+        case .claudeCode: "Uses your Claude subscription"
+        case .local: "Pictures stay on this Mac"
+        case .other: nil
+        default: "Billed to your API key"
+        }
+    }
+    /// The model that did best in our own tests, for speed and for hitting the right spot.
+    var recommended: String? {
+        switch self {
+        case .chatGPT: Mind.recommended
+        case .claudeCode, .claude: "claude-sonnet-5-6"
+        default: nil
+        }
+    }
     /// Claude has a language of its own. The others all speak the same one.
     var isClaude: Bool { self == .claude }
     /// Where the person can change it, this is only what stands there at first.
     var address: String {
         switch self {
-        case .chatGPT, .other: ""
+        case .chatGPT, .claudeCode, .other: ""
         case .claude: "https://api.anthropic.com/v1"
         case .gemini: "https://generativelanguage.googleapis.com/v1beta/openai"
         case .openAI: "https://api.openai.com/v1"
@@ -52,10 +71,10 @@ enum Maker: String, CaseIterable, Sendable {
         }
     }
     var hasOwnAddress: Bool { self == .local || self == .other }
-    var needsKey: Bool { ![.chatGPT, .local, .other].contains(self) }
+    var needsKey: Bool { ![.chatGPT, .claudeCode, .local, .other].contains(self) }
     var keys: URL? {
         switch self {
-        case .chatGPT, .local, .other: nil
+        case .chatGPT, .claudeCode, .local, .other: nil
         case .claude: URL(string: "https://platform.claude.com/settings/keys")
         case .gemini: URL(string: "https://aistudio.google.com/apikey")
         case .openAI: URL(string: "https://platform.openai.com/api-keys")
@@ -78,6 +97,7 @@ enum Maker: String, CaseIterable, Sendable {
     var isSetUp: Bool {
         switch self {
         case .chatGPT: true
+        case .claudeCode: UserDefaults.standard.bool(forKey: "claudeCode")
         case .local, .other: UserDefaults.standard.string(forKey: "address." + rawValue) != nil
         default: key.exists
         }

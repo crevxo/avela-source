@@ -1,6 +1,6 @@
 # Avela
 
-The source of [Avela](https://github.com/crevxo/avela), an open source alternative to OpenAI’s Skydive. Tell your Mac what you want, and Avela looks at the screen, moves its own pointer, clicks and types. It works with a ChatGPT plan, Claude, Gemini, OpenAI, Grok, OpenRouter, or a model on your own Mac.
+The source of [Avela](https://github.com/crevxo/avela), an open source alternative to OpenAI’s Skydive. Tell your Mac what you want, and Avela looks at the screen, moves its own pointer, clicks and types. It works with a ChatGPT plan, Claude Code, the Claude API, Gemini, OpenAI, Grok, OpenRouter, or a model on your own Mac.
 
 To use it, [download it](https://github.com/crevxo/avela/releases/latest/download/Avela.dmg). The other README covers installing, permissions and privacy.
 

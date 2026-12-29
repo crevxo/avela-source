@@ -21,7 +21,7 @@ private final class FakeWeb: @unchecked Sendable {
 }
 @MainActor
 struct KeyedTests {
-    private static let claudeModels = #"{"data":[{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","capabilities":{"effort":{"supported":true},"image_input":{"supported":true}}},{"id":"claude-opus-5-6","display_name":"Claude Opus 5.6","capabilities":{"effort":{"supported":true}}},{"id":"claude-old","display_name":"Old","capabilities":{"image_input":{"supported":false}}}]}"#
+    private static let claudeModels = #"{"data":[{"id":"claude-haiku-5-5","display_name":"Claude Haiku 5.5","capabilities":{"effort":{"supported":true},"image_input":{"supported":true}}},{"id":"claude-sonnet-5-6","display_name":"Claude Sonnet 5.6","capabilities":{"effort":{"supported":true}}},{"id":"claude-old","display_name":"Old","capabilities":{"image_input":{"supported":false}}}]}"#
     private static let otherModels = #"{"data":[{"id":"models/gemini-9","created":5},{"id":"models/gemini-8","created":4},{"id":"models/gemini-embedding-1"},{"id":"models/gemini-9-flash-image"}]}"#
     private func shot(_ byte: UInt8) -> Shot { Shot(jpeg: Data([byte]), area: .zero, display: 0, look: 0) }
     private func thinker(_ maker: Maker, _ web: FakeWeb, key: String? = "secret", address: String? = nil) -> Keyed {
@@ -44,7 +44,7 @@ struct KeyedTests {
             return ("Pressed.", Shot(jpeg: Data([2]), area: .zero, display: 0, look: 0))
         }, said: { said.value.append($0) })
         #expect(reply == "All set" && said.value == ["All set"] && steps.value.map(\.text) == ["esc"])
-        #expect(mind.models.map(\.id) == ["claude-haiku-5-5", "claude-opus-5-6"] && mind.model == "claude-opus-5-6")
+        #expect(mind.models.map(\.id) == ["claude-haiku-5-5", "claude-sonnet-5-6"] && mind.model == "claude-sonnet-5-6")
 
         let sent = web.requests
         #expect(sent.map(\.path) == ["/v1/models", "/v1/messages", "/v1/messages"])
@@ -103,7 +103,7 @@ struct KeyedTests {
         #expect(await words(529, "{}").contains("having trouble"))
         #expect(await words(200, #"{"data":[]}"#).contains("no model that can see"))
         let none = thinker(.claude, FakeWeb([]), key: nil)
-        await #expect(throws: Trouble("Add your Claude key in Avela’s settings.")) { try await none.warm() }
+        await #expect(throws: Trouble("Add your Claude API key in Avela’s settings.")) { try await none.warm() }
         await #expect(throws: (any Error).self) { try await thinker(.local, FakeWeb([])).warm() }
     }
     @Test func aBusyServerIsAskedOnceMore() async throws {

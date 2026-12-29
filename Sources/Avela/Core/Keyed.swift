@@ -51,7 +51,7 @@ final class Keyed: Thinker {
             return effort?["supported"] as? Bool == true ? entry["id"] as? String : nil
         })
         if model == nil || !models.contains(where: { $0.id == model }) {
-            model = models.first { $0.id == "claude-opus-5-6" }?.id ?? models.first?.id
+            model = models.first { $0.id == maker.recommended }?.id ?? models.first?.id
         }
         guard model != nil else { throw Trouble("\(maker.name) has no model that can see your screen.") }
     }

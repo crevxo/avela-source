@@ -1,0 +1,233 @@
+import Foundation
+
+/// Claude Code as the AI. It runs as it is, with the person's own sign-in, and with
+/// none of its tools, so that only Avela acts.
+@MainActor
+final class ClaudeCode: Thinker {
+    let models: [(id: String, name: String)] = [
+        ("claude-sonnet-5-6", "Sonnet 5.6"), ("claude-haiku-5-5", "Haiku 5.5"), ("claude-opus-5-6", "Opus 5.6"),
+    ]
+    var model: String? { didSet { if model != oldValue { hangUp() } } }
+    var fast = false
+    let charges = true
+
+    private let instructions: String
+    private let makeWire: (_ model: String, _ instructions: String) throws -> Wire
+    private var wire: Wire?
+    private var life = 0, asked = 0, pictures = 0
+    private var last: (asked: String, answered: String)?
+    /// The answer that is being waited for. Only one at a time.
+    private var waiting: CheckedContinuation<String, Error>?
+    private var said: (String) -> Void = { _ in }
+    private var part = "", heard = ContinuousClock.now
+    private static let patience = Duration.seconds(90)
+
+    init(instructions: String, tool: JSON, model: String?, wire: ((String, String) throws -> Wire)? = nil) {
+        let schema = (try? JSONSerialization.data(withJSONObject: tool, options: [.sortedKeys, .withoutEscapingSlashes])).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        self.instructions = instructions + """
+
+
+            There is no function to call here. To act, answer with one JSON object and nothing around it, such as \
+            {"steps":[{"action":"press","text":"cmd+t"}]}. It is carried out, and you get the result with a new picture. \
+            It has to fit this schema:
+            \(schema)
+
+            Every other answer is the end, and is shown to the person as it is. For an empty message, answer with only a hyphen.
+            """
+        let known = models.map(\.id)
+        self.model = model.flatMap { known.contains($0) ? $0 : nil } ?? Maker.claudeCode.recommended
+        makeWire = wire ?? { model, instructions in
+            guard let program = Self.find() else { throw Trouble("Claude Code isn’t on this Mac. Install it, then try again.") }
+            return CodexProcess(program: program, arguments: Self.arguments(model, instructions))
+        }
+    }
+
+    // MARK: The program
+
+    nonisolated static func arguments(_ model: String, _ instructions: String) -> [String] {
+        [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--verbose",
+            "--model", model, "--effort", "low", "--system-prompt", instructions,
+            // No tools, servers, skills or settings of the person's own.
+            "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
+            "--permission-prompts", "none", "--no-session-persistence",
+        ]
+    }
+    /// On its own, or the one that comes with the Claude app.
+    nonisolated static func find(home: String = NSHomeDirectory()) -> String? {
+        let files = FileManager.default
+        if let own = [home + "/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"].map({ $0 + "/claude" }).first(where: files.isExecutableFile(atPath:)) { return own }
+        let folder = home + "/Library/Application Support/Claude/claude-code"
+        let versions = (try? files.contentsOfDirectory(atPath: folder))?.sorted { $0.compare($1, options: .numeric) == .orderedDescending } ?? []
+        for version in versions {
+            for build in (try? files.contentsOfDirectory(atPath: folder + "/" + version)) ?? [] {
+                let program = "\(folder)/\(version)/\(build)/claude.app/Contents/MacOS/claude"
+                if files.isExecutableFile(atPath: program) { return program }
+            }
+        }
+        return nil
+    }
+    /// Runs one of its commands and gives what it prints.
+    nonisolated static func run(_ arguments: [String]) async throws -> String {
+        guard let program = find() else { throw Trouble("Claude Code isn’t on this Mac. Install it, then try again.") }
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(filePath: program)
+        process.arguments = arguments
+        process.environment = CodexProcess.environment()
+        process.currentDirectoryURL = FileManager.default.temporaryDirectory
+        (process.standardOutput, process.standardError, process.standardInput) = (output, FileHandle.nullDevice, FileHandle.nullDevice)
+        return try await withTaskCancellationHandler {
+            try process.run()
+            let data = await Task.detached { output.fileHandleForReading.readDataToEndOfFile() }.value
+            try Task.checkCancellation()
+            return String(decoding: data, as: UTF8.self)
+        } onCancel: { process.terminate() }
+    }
+    nonisolated static func isSignedIn() async throws -> Bool {
+        let answer = try await run(["auth", "status"])
+        return ((try? JSONSerialization.jsonObject(with: Data(answer.utf8))) as? JSON)?["loggedIn"] as? Bool == true
+    }
+    /// What the person types in Terminal. The sign-in is between them and Anthropic.
+    nonisolated static var signInCommand: String {
+        guard let program = find() else { return "claude auth login" }
+        return program.hasSuffix("/bin/claude") ? "claude auth login" : "\"\(program)\" auth login"
+    }
+
+    // MARK: Asking
+
+    /// Starts it ahead of time, because that takes most of a second.
+    func warm() async throws { try start() }
+    private func start() throws {
+        if wire != nil { return }
+        let wire = try makeWire(model ?? Maker.claudeCode.recommended ?? "", instructions)
+        life += 1
+        let mine = life
+        try wire.open(line: { [weak self] data in
+            let box = Unchecked((try? JSONSerialization.jsonObject(with: data)) as? JSON)
+            Task { @MainActor in if let self, self.life == mine, let event = box.value { self.receive(event) } }
+        }, ended: { [weak self] in
+            Task { @MainActor in if let self, self.life == mine { self.hangUp() } }
+        })
+        self.wire = wire
+        (asked, pictures) = (0, 0)
+    }
+    /// The next request begins with a new one.
+    private func hangUp(_ error: Error = Trouble("Claude Code stopped. Try again.")) {
+        life += 1
+        wire?.close()
+        wire = nil
+        let old = waiting
+        waiting = nil
+        old?.resume(throwing: error)
+    }
+    func close() {
+        last = nil
+        hangUp(CancellationError())
+    }
+
+    func ask(_ text: String, shot: Shot?, act: @escaping Act, said: @escaping @Sendable (String) -> Void) async throws -> String {
+        if waiting != nil { hangUp(CancellationError()) }
+        if asked >= Mind.maxTurns || pictures >= Keyed.maxPictures { hangUp() }
+        try start()
+        self.said = said
+        let request = text, mine = life
+        var text = text
+        if asked == 0, let last { text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)" }
+        var picture = shot, seen = shot?.jpeg, rounds = 0, mistakes = 0
+        asked += 1
+        do {
+            while true {
+                let answer = try await say(text, picture)
+                guard let steps = Self.steps(in: answer) else {
+                    let reply = Self.isNothing(answer) ? "" : answer.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !reply.isEmpty { said(reply) }
+                    last = (request, reply)
+                    return reply
+                }
+                rounds += 1
+                if rounds > Mind.maxRounds { throw Trouble(Mind.Words.rounds) }
+                picture = nil
+                do {
+                    let (note, shot) = try await act(steps)
+                    mistakes = 0
+                    text = note.isEmpty ? "Done." : note
+                    if let shot, shot.jpeg == seen { text += "\nThe screen is exactly the same as in the last picture." } else if let shot { (picture, seen) = (shot, shot.jpeg) }
+                } catch is CancellationError { throw CancellationError() } catch {
+                    mistakes += 1
+                    if mistakes > Mind.maxCorrections { throw error }
+                    text = error.localizedDescription
+                }
+                try Task.checkCancellation()
+            }
+        } catch {
+            last = (request, "(stopped)")
+            // It could still be writing, and that would end up in the next answer.
+            if life == mine { hangUp(CancellationError()) }
+            if error is CancellationError { try? start() }
+            throw error
+        }
+    }
+    private func say(_ text: String, _ shot: Shot?) async throws -> String {
+        try Task.checkCancellation()
+        guard let wire else { throw Trouble("Claude Code stopped. Try again.") }
+        var parts: [JSON] = []
+        if let shot {
+            pictures += 1
+            parts.append(["type": "image", "source": ["type": "base64", "media_type": "image/jpeg", "data": shot.jpeg.base64EncodedString()] as JSON])
+        }
+        parts.append(["type": "text", "text": text])
+        (part, heard) = ("", .now)
+        let mine = life
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { next in
+                waiting = next
+                wire.send(["type": "user", "message": ["role": "user", "content": parts] as JSON])
+                Task { [weak self] in
+                    while let self, self.life == mine, self.waiting != nil {
+                        if self.heard.duration(to: .now) > Self.patience { return self.hangUp(Trouble("Claude is taking too long to answer. Try again.")) }
+                        try? await Task.sleep(for: .seconds(2))
+                    }
+                }
+            }
+        } onCancel: {
+            Task { @MainActor in if self.life == mine { self.hangUp(CancellationError()) } }
+        }
+    }
+
+    // MARK: Hearing back
+
+    private func receive(_ event: JSON) {
+        heard = .now
+        switch event["type"] as? String {
+        case "stream_event":
+            let inner = event["event"] as? JSON
+            if inner?["type"] as? String == "message_start" { part = "" }
+            guard waiting != nil, let delta = inner?["delta"] as? JSON, delta["type"] as? String == "text_delta", let piece = delta["text"] as? String else { return }
+            part += piece
+            // Steps aren't words for the person.
+            let clean = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !clean.isEmpty, !clean.contains("{"), !clean.hasPrefix("`"), !Self.isNothing(clean) { said(clean) }
+        case "result":
+            guard let next = waiting else { return }
+            waiting = nil
+            let text = event["result"] as? String ?? ""
+            if event["is_error"] as? Bool == true || event["subtype"] as? String != "success" { next.resume(throwing: Self.trouble(text)) } else { next.resume(returning: text) }
+        default: break
+        }
+    }
+    nonisolated static func isNothing(_ text: String) -> Bool { ["", "-", "–", "—"].contains(text.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    /// The steps in an answer, also when there are words or a code fence around them.
+    nonisolated static func steps(in text: String) -> String? {
+        guard let from = text.firstIndex(of: "{"), let to = text.lastIndex(of: "}"), from < to else { return nil }
+        let inside = String(text[from...to])
+        // Broken JSON goes on as well, so that it's told what is wrong with it.
+        return inside.contains("\"steps\"") ? inside : nil
+    }
+    nonisolated static func trouble(_ text: String) -> Trouble {
+        let low = text.lowercased()
+        if low.contains("/login") || low.contains("logged in") || low.contains("authenticat") || low.contains("oauth") { return Trouble("Claude Code isn’t signed in. Open Avela’s settings to see how.") }
+        if low.contains("limit") || low.contains("credit") { return Trouble("You’ve reached your Claude usage limit. Try again later.") }
+        if low.contains("too long") { return Trouble(Mind.Words.long) }
+        return Trouble("Claude couldn’t answer. Try again.")
+    }
+}

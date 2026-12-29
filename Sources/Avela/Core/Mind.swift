@@ -16,6 +16,7 @@ protocol Wire: AnyObject {
 /// The app-server that comes with ChatGPT, as a child process.
 final class CodexProcess: Wire, @unchecked Sendable {
     private let program: String
+    private let arguments: [String]
     private let process = Process()
     private let input = Pipe(), output = Pipe()
     private let writing = DispatchQueue(label: "hover.mind.write")
@@ -58,20 +59,15 @@ final class CodexProcess: Wire, @unchecked Sendable {
     init() throws {
         guard let program = Self.find() else { throw Trouble(Mind.Words.missing) }
         self.program = program
+        arguments = ["app-server", "--stdio"] + Self.settings.flatMap { ["-c", $0] }
     }
+    init(program: String, arguments: [String]) { (self.program, self.arguments) = (program, arguments) }
 
     func open(line: @escaping @Sendable (Data) -> Void, ended: @escaping @Sendable () -> Void) throws {
         process.executableURL = URL(fileURLWithPath: program)
-        process.arguments = ["app-server", "--stdio"] + Self.settings.flatMap { ["-c", $0] }
+        process.arguments = arguments
         process.currentDirectoryURL = FileManager.default.temporaryDirectory
-        // A key in the environment would be used, and billed, instead of the plan.
-        var environment = ProcessInfo.processInfo.environment
-        for name in environment.keys where name.uppercased().hasSuffix("_API_KEY") || name == "OPENAI_BASE_URL" {
-            environment[name] = nil
-        }
-        // The app starts with a short PATH, and npm's launcher needs to find node.
-        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
-        process.environment = environment
+        process.environment = Self.environment()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -92,6 +88,17 @@ final class CodexProcess: Wire, @unchecked Sendable {
             output.fileHandleForReading.readabilityHandler = nil
             throw Trouble(Mind.Words.broken)
         }
+    }
+
+    static func environment() -> [String: String] {
+        // A key in the environment would be used, and billed, instead of the plan.
+        var environment = ProcessInfo.processInfo.environment
+        for name in environment.keys where name.uppercased().hasSuffix("_API_KEY") || name == "OPENAI_BASE_URL" || name.hasPrefix("ANTHROPIC_") || name.hasPrefix("CLAUDE") {
+            environment[name] = nil
+        }
+        // The app starts with a short PATH, and npm's launcher needs to find node.
+        environment["PATH"] = (environment["PATH"] ?? "/usr/bin:/bin") + ":/opt/homebrew/bin:/usr/local/bin"
+        return environment
     }
 
     /// Only the reading handler calls this, one piece at a time.

@@ -46,8 +46,8 @@ struct Settings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Settings").font(.system(size: 24, weight: .bold)).padding(.bottom, 12)
-            row("AI", maker == .chatGPT ? "No key needed" : nil) {
-                if maker != .chatGPT { Button(maker.hasOwnAddress ? "Address…" : "Key…", action: desk.editMaker).buttonStyle(.bordered) }
+            row("AI", maker.takes) {
+                if maker != .chatGPT { Button(maker == .claudeCode ? "Account…" : maker.hasOwnAddress ? "Address…" : "Key…", action: desk.editMaker).buttonStyle(.bordered) }
                 Picker("AI", selection: Binding { maker } set: { desk.pickMaker($0); refresh() }) {
                     ForEach(Maker.allCases, id: \.self) { Text($0 == .chatGPT ? "\($0.name) (Recommended)" : $0.name).tag($0) }
                 }
@@ -57,7 +57,7 @@ struct Settings: View {
                     Text("Not connected yet").foregroundStyle(.white.opacity(0.75))
                 } else {
                     Picker("Model", selection: Binding { model } set: { model = $0; desk.pickModel($0) }) {
-                        ForEach(models, id: \.id) { Text($0.id == Mind.recommended ? "\($0.name) (Recommended)" : $0.name).tag($0.id) }
+                        ForEach(models, id: \.id) { Text($0.id == maker.recommended ? "\($0.name) (Recommended)" : $0.name).tag($0.id) }
                     }
                 }
             }
@@ -113,7 +113,7 @@ struct Settings: View {
         // The recommended one comes first. The others keep their order.
         maker = desk.maker()
         let all = desk.models()
-        models = all.filter { $0.id == Mind.recommended } + all.filter { $0.id != Mind.recommended }
+        models = all.filter { $0.id == maker.recommended } + all.filter { $0.id != maker.recommended }
         model = desk.model() ?? ""
         live = desk.live()
         newer = desk.newer()
