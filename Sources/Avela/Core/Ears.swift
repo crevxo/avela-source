@@ -95,7 +95,7 @@ enum Hearing {
 
 /// Tells a voice from the room's own noise.
 struct Room {
-    private var floor = -60.0
+    private(set) var floor = -60.0
 
     /// `seconds` is how long this sound lasted.
     /// `least` is lower for sound that macOS has cleaned, because that is quieter.
@@ -103,6 +103,68 @@ struct Room {
         // The floor drops at once and rises slowly, so speech doesn't become the floor.
         floor = max(-75, min(decibels, floor + 1.5 * seconds))
         return decibels > least && decibels > floor + 9
+    }
+}
+
+/// Only the plain microphone can tell whether the room is still noisy.
+struct Cleaning {
+    enum Reason: Equatable {
+        case sound, noise(Double), quiet
+    }
+
+    private(set) var clean = false
+    private var playing = false
+    private var stopped = -Double.infinity
+    private var switched = -Double.infinity
+    private var noisy: Double?
+    private var check = -Double.infinity
+    private var wait = 60.0
+
+    mutating func playback(_ on: Bool, at now: Double) -> Reason? {
+        guard playing != on else { return nil }
+        playing = on
+        if !on { stopped = now }
+        guard on, !clean else { return nil }
+        noisy = nil
+        clean = true
+        switched = now
+        check = -Double.infinity
+        return .sound
+    }
+
+    /// A missing microphone can't establish three seconds of steady noise.
+    mutating func interrupted() { noisy = nil }
+
+    /// Keep the playback state so the fallback doesn't trigger another start.
+    mutating func fallback(at now: Double) {
+        clean = false
+        noisy = nil
+        switched = now
+        check = now + 60
+    }
+
+    mutating func sample(at now: Double, floor: Double, voice: Bool, phrase: Bool) -> Reason? {
+        if clean {
+            guard !playing, now - stopped >= 8, now >= check, now - switched >= 5,
+                  !voice, !phrase else { return nil }
+            clean = false
+            switched = now
+            return .quiet
+        }
+        guard !playing, !voice, floor > -48 else {
+            noisy = nil
+            if !voice { wait = 60 }
+            return nil
+        }
+        let since = noisy ?? now
+        noisy = since
+        guard now >= check, now - since >= 3, now - switched >= 5 else { return nil }
+        noisy = nil
+        clean = true
+        switched = now
+        check = now + wait
+        wait = min(600, wait * 2)
+        return .noise(floor)
     }
 }
 
@@ -146,7 +208,10 @@ struct Resampler {
     init(format: AVAudioFormat) { self.format = format }
 
     mutating func convert(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer? {
-        if buffer.format == format { return buffer }
+        if buffer.format == format {
+            converter = nil
+            return buffer
+        }
         // Another microphone can have another format.
         if converter?.inputFormat != buffer.format {
             converter = AVAudioConverter(from: buffer.format, to: format)
@@ -220,6 +285,7 @@ private final class Analyzer: Recognizer, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard let sound = resampler.convert(buffer), sound.frameLength > 0 else { return }
+        // Speech counts only delivered frames, all at the model's rate. A gap adds none.
         frames += Int64(sound.frameLength)
         input.yield(AnalyzerInput(buffer: sound))
     }
@@ -359,12 +425,15 @@ private final class Dictation: Recognizer, @unchecked Sendable {
 
 // MARK: - The microphone
 
-/// Runs the audio engine away from the main thread, because starting it can block.
 /// What the Mac plays itself, such as a video, isn't meant for Avela. macOS can take it
 /// out of what the microphone hears, the way calls do.
 enum Echo {
+    private static let enabled = OSAllocatedUnfairLock(initialState: true)
     /// For trials, to hear the difference.
-    nonisolated(unsafe) static var ignored = true
+    static var ignored: Bool {
+        get { enabled.withLock { $0 } }
+        set { enabled.withLock { $0 = newValue } }
+    }
     /// With Bluetooth headphones nothing gets from the speaker to the microphone, and
     /// this would only make them sound worse.
     static var needed: Bool {
@@ -380,24 +449,104 @@ enum Echo {
     }
 }
 
+/// Follows output on the microphone queue, including a change of speakers.
+private final class Playback {
+    private let queue: DispatchQueue
+    private let changed: (Bool) -> Void
+    private let system = AudioObjectID(kAudioObjectSystemObject)
+    private var active = true
+    private var was: Bool?
+    private var processes = Set<AudioObjectID>()
+    private var properties = Set<AudioObjectPropertySelector>()
+    private lazy var listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in self?.refresh() }
+
+    init(queue: DispatchQueue, changed: @escaping (Bool) -> Void) {
+        self.queue = queue
+        self.changed = changed
+        for key in [kAudioHardwarePropertyProcessObjectList, kAudioHardwarePropertyDefaultOutputDevice] {
+            if add(system, key) { properties.insert(key) }
+        }
+        refresh()
+    }
+
+    deinit { stop() }
+
+    func stop() {
+        guard active else { return }
+        active = false
+        for key in properties { remove(system, key) }
+        for id in processes { remove(id, kAudioProcessPropertyIsRunningOutput) }
+    }
+
+    private func address(_ key: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+        .init(mSelector: key, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+    }
+
+    private func add(_ id: AudioObjectID, _ key: AudioObjectPropertySelector) -> Bool {
+        var place = address(key)
+        return AudioObjectAddPropertyListenerBlock(id, &place, queue, listener) == noErr
+    }
+
+    private func remove(_ id: AudioObjectID, _ key: AudioObjectPropertySelector) {
+        var place = address(key)
+        AudioObjectRemovePropertyListenerBlock(id, &place, queue, listener)
+    }
+
+    private func read(_ id: AudioObjectID, _ key: AudioObjectPropertySelector) -> UInt32? {
+        var place = address(key), value: UInt32 = 0, size = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioObjectGetPropertyData(id, &place, 0, nil, &size, &value) == noErr else { return nil }
+        return value
+    }
+
+    private func refresh() {
+        guard active else { return }
+        var place = address(kAudioHardwarePropertyProcessObjectList), size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(system, &place, 0, nil, &size) == noErr else { return }
+        let stride = MemoryLayout<AudioObjectID>.stride
+        var list = [AudioObjectID](repeating: 0, count: max(1, Int(size) / stride))
+        guard AudioObjectGetPropertyData(system, &place, 0, nil, &size, &list) == noErr else { return }
+        // Our own mixer plays silence and would otherwise keep itself running.
+        let others = Set(list.prefix(Int(size) / stride).filter { id in
+            guard let pid = read(id, kAudioProcessPropertyPID) else { return false }
+            return pid != UInt32(getpid())
+        })
+        let output = kAudioProcessPropertyIsRunningOutput
+        for id in processes.subtracting(others) {
+            remove(id, output)
+            processes.remove(id)
+        }
+        for id in others.subtracting(processes) where add(id, output) { processes.insert(id) }
+        let playing = Echo.needed && others.contains { read($0, output) == 1 }
+        guard playing != was else { return }
+        was = playing
+        changed(playing)
+    }
+}
+
+/// Runs the audio engine away from the main thread, because starting it can block.
 private final class Microphone: @unchecked Sendable {
     private let queue = DispatchQueue(label: "hover.ears", qos: .userInteractive)
     private let lock = NSLock()
     // On the queue:
     private var engine: AVAudioEngine?
     private var observer: NSObjectProtocol?
-    private var wanted = false
+    private var watching = 0
+    private var playback: Playback?
+    private var cleaning = Cleaning()
+    /// Counts changes of what plays, for the one that is still waiting.
+    private var heardLast = 0
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
+    private var wanted: Bool { !stopped.withLock { $0 } }
     private var attempt = 0
     /// Leaving out the Mac's sound gave only silence here, so it's not tried again.
     private static let plain = OSAllocatedUnfairLock(initialState: false)
-    /// When it was opened that way lately.
-    private var opened: [Date] = []
+    /// Recent losses of the microphone.
+    private var losses: [Double] = []
     // Behind the lock:
     /// Something other than plain nothing has come from the microphone.
     private var alive = false
     private var cleaned = false
-    /// The Mac's own sound is left out.
-    var isClean: Bool { lock.withLock { cleaned } }
+    private var generation = 0
     private var sink: (@Sendable (AVAudioPCMBuffer) -> Void)?
     private var early: [AVAudioPCMBuffer] = []
     private var levels: [Double] = []
@@ -406,9 +555,16 @@ private final class Microphone: @unchecked Sendable {
 
     func start() async throws {
         try await withCheckedThrowingContinuation { (next: CheckedContinuation<Void, Error>) in
-            queue.async {
-                self.wanted = true
-                next.resume(with: Result { try self.open() })
+            queue.async { [self] in
+                next.resume(with: Result {
+                    guard self.wanted else { throw CancellationError() }
+                    if Echo.ignored, !Self.plain.withLock({ $0 }) {
+                        self.playback = Playback(queue: self.queue) { [weak self] playing in
+                            self?.sound(playing)
+                        }
+                    }
+                    try self.open()
+                })
             }
         }
     }
@@ -422,35 +578,86 @@ private final class Microphone: @unchecked Sendable {
         self.sink = sink
     }
 
+    deinit {
+        // The tap may have held the last reference.
+        if let observer { NotificationCenter.default.removeObserver(observer) }
+        queue.async { [engine, playback] in
+            playback?.stop()
+            Self.close(engine)
+        }
+    }
+
     func stop() {
+        stopped.withLock { $0 = true }
         lock.withLock {
+            generation += 1
             sink = nil
             early = []
             levels = []
         }
         queue.async {
-            self.wanted = false
+            self.playback = nil
             self.shut()
         }
     }
 
     /// The loudness of the next thirtieth of a second, in decibels.
-    func next() -> Double? {
+    func next() -> (loud: Double, clean: Bool, generation: Int)? {
         lock.withLock {
             // Sound comes in larger pieces. Never fall more than one of them behind.
             if levels.count > 6 { levels.removeFirst(levels.count - 6) }
-            return levels.isEmpty ? nil : levels.removeFirst()
+            return levels.isEmpty ? nil : (levels.removeFirst(), cleaned, generation)
         }
     }
 
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
+
+    /// Every switch loses a moment of what is said. A notification isn't worth that, and it's
+    /// over before the switch would be.
+    private static let ding = 0.9
+    private func sound(_ playing: Bool) {
+        heardLast += 1
+        guard playing, engine != nil else { return follow(playing) }
+        let mine = heardLast
+        queue.asyncAfter(deadline: .now() + Self.ding) { [weak self] in
+            guard let self, heardLast == mine else { return }
+            follow(true)
+        }
+    }
+    private func follow(_ playing: Bool) {
+        guard wanted, let reason = cleaning.playback(playing, at: now), engine != nil else { return }
+        change(reason)
+    }
+
+    /// A reading from before a switch belongs to the old room.
+    func listen(_ source: Int, floor: Double, voice: Bool, phrase: Bool) {
+        queue.async { [weak self] in
+            guard let self, wanted, engine != nil, playback != nil,
+                  lock.withLock({ self.generation == source }),
+                  let reason = cleaning.sample(at: now, floor: floor, voice: voice, phrase: phrase) else { return }
+            change(reason)
+        }
+    }
+
+    private func change(_ reason: Cleaning.Reason) {
+        if Self.plain.withLock({ $0 }), cleaning.clean {
+            playback = nil
+            return
+        }
+        switch reason {
+        case .sound: Self.log.notice("Switching to clean because sound plays")
+        case .noise(let floor): Self.log.notice("Switching to clean because of noise at \(floor) dB")
+        case .quiet: Self.log.notice("Switching to plain because it's quiet again")
+        }
+        do { try open() } catch { reopen(nil) }
+    }
+
     private func open() throws {
-        // Without it, hearing too much is still better than hearing nothing.
-        // Again and again means that this microphone doesn't get along with it.
-        opened = opened.filter { $0.timeIntervalSinceNow > -10 } + [.now]
-        if opened.count > 4 { Self.plain.withLock { $0 = true } }
-        if Echo.needed, !Self.plain.withLock({ $0 }) {
+        guard wanted else { throw CancellationError() }
+        if cleaning.clean, !Self.plain.withLock({ $0 }) {
             // It also works without the silence, but then macOS writes errors all the time.
             for silence in [true, false] {
+                guard wanted else { throw CancellationError() }
                 do {
                     try open(clean: true, silence: silence)
                     Self.log.notice("Leaves out the Mac's sound, playing silence: \(silence)")
@@ -458,22 +665,33 @@ private final class Microphone: @unchecked Sendable {
                 } catch { Self.log.notice("Can't leave out the Mac's sound, playing silence: \(silence): \(error.localizedDescription, privacy: .public)") }
             }
         }
+        if Self.plain.withLock({ $0 }) { playback = nil }
         try open(clean: false)
+        if cleaning.clean {
+            Self.log.notice("Falling back to plain because cleaning is unavailable")
+            cleaning.fallback(at: now)
+        }
     }
     private static let log = Logger(subsystem: "com.avela.app", category: "microphone")
     /// Even a quiet room makes some sound. Exact silence means that nothing gets through.
     private func watch() {
-        let mine = engine
-        queue.asyncAfter(deadline: .now() + 3) { [weak self] in
-            guard let self, wanted, engine === mine, !lock.withLock({ self.alive }) else { return }
+        watching += 1
+        let mine = engine, ticket = watching
+        queue.asyncAfter(deadline: .now() + 3) { [weak self, weak mine] in
+            guard let self, let mine, wanted, watching == ticket, engine === mine, !lock.withLock({ self.alive }) else { return }
+            guard mine.isRunning else { return reopen(mine) }
             Self.plain.withLock { $0 = true }
             Self.log.notice("Nothing came through, so the Mac's sound isn't left out any more")
-            do { try open(clean: false) } catch { reopen(engine) }
+            do { try open() } catch { reopen(nil) }
         }
     }
     private func open(clean: Bool, silence: Bool = false) throws {
         shut()
-        lock.withLock { (alive, cleaned) = (false, clean) }
+        guard wanted else { throw CancellationError() }
+        let source = lock.withLock {
+            (alive, cleaned) = (false, clean)
+            return generation
+        }
         let engine = AVAudioEngine()
         let node = engine.inputNode
         if clean {
@@ -490,26 +708,30 @@ private final class Microphone: @unchecked Sendable {
         let format = node.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else { throw Trouble(Ears.Words.noMicrophone) }
         node.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.take(buffer)
+            self?.take(buffer, source)
         }
         observer = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
-        ) { [weak self] _ in
+        ) { [weak self, weak engine] _ in
             // The engine must not be released inside its own notification.
-            self?.queue.asyncAfter(deadline: .now() + 0.2) {
+            self?.queue.asyncAfter(deadline: .now() + 0.2) { [weak self, weak engine] in
+                guard let self, let engine, wanted, self.engine === engine else { return }
                 // Leaving out the Mac's sound changes the setup by itself. It runs on then.
                 if clean, engine.isRunning {
                     // As long as something still comes through.
-                    self?.lock.withLock { self?.alive = false }
-                    self?.watch()
+                    lock.withLock { self.alive = false }
+                    watch()
                     return
                 }
-                self?.reopen(engine)
+                reopen(engine)
             }
         }
         self.engine = engine
         engine.prepare()
         do {
+            // Starting can take a while, so no lock is held for it: stop() is called on the main
+            // thread. If it comes in between, its block on this queue shuts the engine again.
+            guard wanted else { throw CancellationError() }
             try engine.start()
         } catch {
             shut()
@@ -521,20 +743,35 @@ private final class Microphone: @unchecked Sendable {
     /// The microphone changed or went away. Keep trying, since another one may come.
     private func reopen(_ old: AVAudioEngine?) {
         guard wanted, engine === old else { return }
+        cleaning.interrupted()
+        // Only repeated losses while cleaning are evidence against it.
+        if old != nil, cleaning.clean {
+            let time = now
+            losses = losses.filter { time - $0 < 10 } + [time]
+            if losses.count > 4 { Self.plain.withLock { $0 = true } }
+        }
         do {
             try open()
         } catch {
             attempt += 1
-            queue.asyncAfter(deadline: .now() + min(3, 0.3 * Double(attempt))) { self.reopen(nil) }
+            queue.asyncAfter(deadline: .now() + min(3, 0.3 * Double(attempt))) { [weak self] in self?.reopen(nil) }
         }
     }
 
     private func shut() {
+        lock.withLock {
+            generation += 1
+            levels = []
+        }
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        Self.close(engine)
+        engine = nil
         observer = nil
+    }
+
+    private static func close(_ engine: AVAudioEngine?) {
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
-        engine = nil
     }
 
     /// The voice is on the first channel. The older speech recognition can't be sure to
@@ -548,7 +785,7 @@ private final class Microphone: @unchecked Sendable {
         one.frameLength = buffer.frameLength
         return one
     }
-    private func take(_ whole: AVAudioPCMBuffer) {
+    private func take(_ whole: AVAudioPCMBuffer, _ source: Int) {
         let buffer = Self.voice(whole)
         var loud: [Double] = []
         if let samples = buffer.floatChannelData?[0] {
@@ -560,6 +797,7 @@ private final class Microphone: @unchecked Sendable {
         }
         lock.lock()
         defer { lock.unlock() }
+        guard generation == source else { return }
         // Nothing but zeros is at the very bottom.
         if loud.contains(where: { $0 > -119 }) { alive = true }
         levels += loud
@@ -667,7 +905,8 @@ final class Ears {
             heard: { [weak self] in
                 if let self, mine == self.session { self.hear($0, partial) }
             },
-            failed: { [weak self] in
+            failed: { [weak self, weak microphone] in
+                guard let microphone else { return }
                 self?.restart(microphone, mine, partial)
             })
         guard mine == session else {
@@ -741,15 +980,32 @@ final class Ears {
         _ microphone: Microphone, _ partial: @escaping @MainActor (String) -> Void,
         _ finished: @escaping @MainActor (String) -> Void, _ level: @escaping @MainActor (Double) -> Void
     ) {
-        var room = Room()
+        var plain = Room(), clean = Room()
+        var source: Int?, last = ContinuousClock.now
         voiced = .now
         ticking = Task { [weak self] in
-            while !Task.isCancelled {
-                if let loud = microphone.next() {
-                    if room.isVoice(loud, seconds: Microphone.slice, least: microphone.isClean ? -60 : -50) { self?.voiced = .now }
-                    level(Hearing.level(loud))
+            while !Task.isCancelled, self != nil {
+                let sample = microphone.next()
+                if sample == nil, last.duration(to: .now) > .seconds(2), let self {
+                    // The microphone is gone. What was said so far still counts.
+                    check(finished)
                 }
-                self?.check(finished)
+                if let sample, let self {
+                    last = .now
+                    // A gap while the engine opens isn't a pause between words.
+                    if source != sample.generation {
+                        source = sample.generation
+                        voiced = .now
+                        changed = .now
+                    }
+                    let voice = sample.clean
+                        ? clean.isVoice(sample.loud, seconds: Microphone.slice, least: -60)
+                        : plain.isVoice(sample.loud, seconds: Microphone.slice)
+                    if voice { voiced = .now }
+                    microphone.listen(sample.generation, floor: plain.floor, voice: voice, phrase: cutting || !text.isEmpty)
+                    level(Hearing.level(sample.loud))
+                    check(finished)
+                }
                 try? await Task.sleep(for: .seconds(Microphone.slice))
             }
         }

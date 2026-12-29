@@ -23,7 +23,7 @@ struct Presence: View {
 
 /// How the pointer pulls at the drop. The drop looks at it for every picture.
 final class Tug {
-    var pull = CGSize.zero, held = false
+    var pull = CGSize.zero, held = false, over = false
 }
 
 private struct Light: NSViewRepresentable {
@@ -45,12 +45,14 @@ private struct Light: NSViewRepresentable {
     }
     func updateNSView(_ view: MTKView, context: Context) {
         guard let renderer = context.coordinator else { return }
+        renderer.rate = rate
         renderer.level = level
         renderer.calm = Float(calm)
         renderer.aim(phase)
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         // Without motion it's only drawn now and then, and would stop half way.
         renderer.tug = still ? nil : tug
+        renderer.updateRate(view, at: CACurrentMediaTime())
         view.isPaused = still
         view.enableSetNeedsDisplay = still
         if still { view.needsDisplay = true }
@@ -68,6 +70,7 @@ struct Stretch {
         return SIMD2(Float(pull.width * give), Float(pull.height * give) * 0.6)
     }
     mutating func go(to goal: SIMD2<Float>, held: Bool, for time: Float) {
+        guard at != goal || speed != .zero else { return }
         let stiff: Float = held ? 900 : 330, damp: Float = held ? 44 : 9.5
         var left = min(time, 0.1)
         // Small steps, or a stiff spring would fly apart.
@@ -78,6 +81,21 @@ struct Stretch {
             left -= step
         }
         if !held, goal == .zero, (at * at).sum() < 1e-6, (speed * speed).sum() < 1e-4 { (at, speed) = (.zero, .zero) }
+    }
+}
+
+/// Wait through short pauses between words.
+struct FrameRate {
+    private var quiet: Double?
+
+    mutating func frames(at now: Double, rate: Int, listening: Bool, level: Float, settled: Bool) -> Int {
+        guard rate == 60, listening, level == 0, settled else {
+            quiet = nil
+            return rate
+        }
+        let since = quiet ?? now
+        quiet = since
+        return now - since >= 1 ? 30 : rate
     }
 }
 
@@ -94,6 +112,16 @@ final class Renderer: NSObject, MTKViewDelegate {
     }
     weak var tug: Tug?
     private var stretch = Stretch()
+    private var frames = FrameRate()
+    var rate = 60
+
+    func updateRate(_ view: MTKView, at now: Double) {
+        let settled = tug?.over != true && tug?.held != true && (tug?.pull ?? .zero) == .zero
+            && stretch.at == .zero && stretch.speed == .zero
+        let next = frames.frames(at: now, rate: rate, listening: listening, level: goal.swell, settled: settled)
+        if view.preferredFramesPerSecond != next { view.preferredFramesPerSecond = next }
+    }
+
     let device: MTLDevice
     var level: () -> Double = { 0 }
     var calm: Float = 0
@@ -178,6 +206,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         if tug == nil { stretch = Stretch() }
         stretch.go(to: Stretch.reach(tug?.pull ?? .zero), held: tug?.held == true, for: step)
         (values.pullX, values.pullY) = (stretch.at.x, stretch.at.y)
+        updateRate(view, at: now)
         Self.latest = values
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(),

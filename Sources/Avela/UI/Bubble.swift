@@ -30,14 +30,14 @@ private struct Touch: NSViewRepresentable {
     let tug: Tug
     func makeNSView(context: Context) -> TouchView {
         // The one before may have gone while it was held.
-        (tug.pull, tug.held) = (.zero, false)
+        (tug.pull, tug.held, tug.over) = (.zero, false, false)
         return TouchView()
     }
     func updateNSView(_ view: TouchView, context: Context) {
         view.tap = tap
         view.offer = menu
         view.changed = {
-            (tug.held, tug.pull) = ($1, $2)
+            (tug.over, tug.held, tug.pull) = ($0, $1, $2)
             // These draw the whole view anew, so only when they are different.
             if over != $0 { over = $0 }
             if down != $1 { down = $1 }
