@@ -47,9 +47,10 @@ private struct Light: NSViewRepresentable {
         guard let renderer = context.coordinator else { return }
         renderer.level = level
         renderer.calm = Float(calm)
-        renderer.tug = tug
         renderer.aim(phase)
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        // Without motion it's only drawn now and then, and would stop half way.
+        renderer.tug = still ? nil : tug
         view.isPaused = still
         view.enableSetNeedsDisplay = still
         if still { view.needsDisplay = true }
@@ -174,6 +175,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         pace += (goalPace - pace) * ease
         Self.clock = (Self.clock.time + Float(min(now - Self.clock.at, 0.1)) * pace, now)
         values.time = Self.clock.time
+        if tug == nil { stretch = Stretch() }
         stretch.go(to: Stretch.reach(tug?.pull ?? .zero), held: tug?.held == true, for: step)
         (values.pullX, values.pullY) = (stretch.at.x, stretch.at.y)
         Self.latest = values

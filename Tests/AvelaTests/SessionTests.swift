@@ -77,6 +77,16 @@ import Testing
         for later in ["draft an email to Sam", "text Mom if she calls", "write to Sam but don't send it", "email Sam tomorrow", "email Sam but let me see it"] {
             for quote in ["email Sam", "text Mom", "send it", "email to Sam"] { #expect(!yes(quote, later), "\(later)") }
         }
+        // The message can be about any time, and the yes can come at the end of the quote.
+        for (quote, said) in [("text Mom", "text Mom that I'll be home later"), ("tell Ana", "tell Ana I can come tomorrow if she wants"), ("ask Sam", "ask Sam if he is free tonight"), ("write Sam a reply and send it", "write Sam a reply and send it")] {
+            #expect(yes(quote, said), "\(said)")
+        }
+        for (quote, said) in [("send me the total", "find the invoice and send me the total"), ("text Mom", "text Mom that I'm home but only if she calls"), ("text Mom", "tomorrow text Mom that I'm home"), ("send it", "send it to Sam after lunch")] {
+            #expect(!yes(quote, said), "\(said)")
+        }
+        // Taken back, or made sure of, afterwards.
+        #expect(!Consent.covers("send it", said: ["write to Sam and send it", "oh and don't send it yet"], effect: .send, target: "Send"))
+        #expect(Consent.covers("send it", said: ["draft a note to Sam", "looks good, send it"], effect: .send, target: "Send"))
         // Too much hangs on it.
         for effect in [Step.Effect.pay, .delete, .agree, .run] { #expect(!yes("send it", "send it", effect)) }
         #expect(!yes("send it", "send it", on: "Submit Application") && !yes("submit my application and send it", "submit my application and send it"))

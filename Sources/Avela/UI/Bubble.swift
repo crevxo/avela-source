@@ -28,7 +28,11 @@ private struct Touch: NSViewRepresentable {
     @Binding var over: Bool
     @Binding var down: Bool
     let tug: Tug
-    func makeNSView(context: Context) -> TouchView { TouchView() }
+    func makeNSView(context: Context) -> TouchView {
+        // The one before may have gone while it was held.
+        (tug.pull, tug.held) = (.zero, false)
+        return TouchView()
+    }
     func updateNSView(_ view: TouchView, context: Context) {
         view.tap = tap
         view.offer = menu

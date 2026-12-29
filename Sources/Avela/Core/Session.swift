@@ -53,6 +53,8 @@ final class Session {
     private var asked = ""
     /// What the person said for this request, and how often a yes in it was used.
     private var spoken: [String] = [], used: [String: Int] = [:]
+    /// The yes that the next step goes by. It's used up once that is done.
+    private var using: String?
     /// What was said while it worked. The AI gets to see it and takes in what belongs to
     /// its task. Everything else comes after that, in this order.
     struct Said { let id: Int, words: String; var told = false }
@@ -656,6 +658,7 @@ final class Session {
         var notes: [String] = [], changed = false
         for var step in steps {
             try check(mine)
+            using = nil
             if step.action.draws {
                 if !undoing { trail.draws(over: board.cards.mapValues(\.drawing), for: errand) }
                 draw(step)
@@ -824,6 +827,7 @@ final class Session {
                 stepAside(false)
                 typing = false
             }
+            if let using { used[using, default: 0] += 1 }
             // Another step may use the menu, and then it's no surprise that it closes.
             menuAt = nil
             // From here on it may be done, also when the person interrupts it.
@@ -956,8 +960,10 @@ final class Session {
         // They said so in the request itself. “Text Mom and Dad” is a yes to both.
         if !undoing, Consent.covers(step.yes, said: spoken, effect: effect, target: target) {
             let yes = Self.bare(step.yes ?? ""), many = yes.split(separator: " ").contains { ["and", "all", "everyone", "both", "them", "each"].contains($0) }
-            used[yes, default: 0] += 1
-            if used[yes, default: 0] <= (many ? 5 : 1) { return true }
+            if used[yes, default: 0] < (many ? 5 : 1) {
+                using = yes
+                return true
+            }
         }
         agent.phase = .paused
         Sounds.shared.play(.ask)
