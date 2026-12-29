@@ -45,7 +45,9 @@ final class Hands: @unchecked Sendable {
         case .move:
             try await glide(to: needed(place), stop)
         case .click:
-            try await click(needed(place), .left, stop)
+            let spot = try needed(place), before = Self.menu(at: spot)
+            try await click(spot, .left, stop)
+            return try await Self.menuNote(before, stop) { Self.menu(at: spot) }
         case .doubleClick:
             try await click(needed(place), .left, times: 2, stop)
         case .rightClick:
@@ -71,7 +73,7 @@ final class Hands: @unchecked Sendable {
             }
             slow = nil
             return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full)
-        case .open, .wait, .password, .screen, .include, .remember, .forget, .chats, .chat, .copy, .reply, .picture, .openChat, .note, .sketch, .arrow, .clear:
+        case .open, .wait, .password, .screen, .include, .later, .remember, .forget, .chats, .chat, .copy, .reply, .picture, .openChat, .note, .sketch, .arrow, .clear:
             break
         }
         return nil
@@ -474,6 +476,45 @@ final class Hands: @unchecked Sendable {
             }
         }
         return nil
+    }
+
+    /// Something that opens a menu, and whether that is open. A second click closes it, and
+    /// on many pages its name stays highlighted all the same.
+    static let isOpen = "is open now"
+    struct Menu: Equatable, Sendable { let name: String, open: Bool }
+    static func menu(at point: CGPoint) -> Menu? {
+        guard allowed else { return nil }
+        for owner in owners(at: point).prefix(4) {
+            let app = AXUIElementCreateApplication(owner)
+            AXUIElementSetMessagingTimeout(app, 0.1)
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success, let first = hit else { continue }
+            // Some apps keep an empty window over everything.
+            if [kAXApplicationRole, kAXWindowRole].contains(string(first, kAXRoleAttribute)), name(first).isEmpty { continue }
+            for _ in 0..<3 {
+                guard let here = hit else { return nil }
+                if value(here, "AXHasPopup") as? Bool == true, let open = value(here, kAXExpandedAttribute) as? Bool { return Menu(name: name(here), open: open) }
+                hit = element(here, kAXParentAttribute)
+            }
+            return nil
+        }
+        return nil
+    }
+    /// What the click did to it. A slow page gets a moment to open it.
+    static func menuNote(_ before: Menu?, _ stop: @Sendable () -> Bool, _ look: @Sendable () -> Menu?) async throws -> String? {
+        guard let before else { return nil }
+        let name = before.name.isEmpty ? "That menu" : "The menu “\(before.name.prefix(40))”"
+        for _ in 0..<12 {
+            // Gone or another one: the picture tells more.
+            guard let now = look(), now.name == before.name else { return nil }
+            if now.open != before.open {
+                return now.open ? "\(name) \(isOpen). Choose from it. Clicking it again would close it."
+                    : "\(name) was open already, and this click closed it, even if its name still looks highlighted. Click it once more only if you need it."
+            }
+            if stop() || Task.isCancelled { throw CancellationError() }
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        return before.open ? nil : "\(name) didn't open. Look at the picture before clicking it again."
     }
 
     /// Apps with a window at a point, from front to back. Asking the whole system

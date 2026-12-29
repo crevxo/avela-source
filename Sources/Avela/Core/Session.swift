@@ -47,6 +47,8 @@ final class Session {
     private var typing = false
     private var signedIn = false
     private var clicked: CGPoint?
+    /// Where a menu was just opened. A key that the person presses can close it again.
+    private var menuAt: CGPoint?
     /// The person's last words, until they have been used as a go-ahead.
     private var asked = ""
     /// What was said while it worked. The AI gets to see it and takes in what belongs to
@@ -324,8 +326,8 @@ final class Session {
             next.append(Said(id: saids, words: words))
             // The other half of one sentence is nothing to talk about.
             if goesOn { return }
-            Sounds.shared.play(.heard)
-            return say("Got it")
+            // The pill tells what comes of it, as soon as the AI knows.
+            return Sounds.shared.play(.heard)
         }
         ask(words)
     }
@@ -351,7 +353,7 @@ final class Session {
         let new = next.filter { !$0.told }
         for i in next.indices { next[i].told = true }
         return new.isEmpty ? "" : "\n\nWhile you worked, the person said:\n" + new.map { "s\($0.id): \($0.words)" }.joined(separator: "\n")
-            + "\n(If it corrects or adds to this task, put include with its id first in your next call and work it in. If it is a task of its own, leave it. You get it afterwards.)"
+            + "\n(If it corrects or adds to this task, put include with its id first in your next call and work it in. If it is a task of its own, put later with its id first and go on.)"
     }
     /// Presses each direction once, as soon as it's certain. The last word can still
     /// change while it's being said, so it waits for a moment of quiet.
@@ -625,11 +627,15 @@ final class Session {
     private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
         let steps = try Steps.parse(arguments)
+        menuAt = nil
         var (notes, changed) = try await perform(steps, mine)
         let old = screen
         // What was opened can be on another screen. A look around stays where it is.
         if changed, steps.last?.action != .screen { await face() }
         let shot = changed ? try await settled() : nil
+        if let spot = menuAt, await Task.detached(operation: { Hands.menu(at: spot) }).value?.open == false {
+            notes.append("It has closed again since then, probably because the person used the keyboard or mouse. Click it once more.")
+        }
         try check(mine)
         agent.phase = .thinking
         if screen != old || steps.contains(where: { $0.action == .screen }) { notes.append("This image is of the screen \(screen.localizedName)." + others()) }
@@ -666,6 +672,11 @@ final class Session {
                 try check(mine)
                 continue
             }
+            if step.action == .later {
+                if let name = step.text, next.contains(where: { "s\($0.id)" == step.id }) { agent.mention(name, next: true) }
+                notes.append("\(step.id ?? "") comes after this task.")
+                continue
+            }
             if step.action == .remember {
                 guard Memory.isTheirs(step.text ?? "", said: saidLately + [early ?? ""]) else { throw Trouble("Only what the person just said themselves can be remembered. Use their own words, or leave it.") }
                 if !undoing { trail.remembers(over: Memory.shared.facts, for: errand) }
@@ -687,6 +698,7 @@ final class Session {
                     // It counts like the request itself, also as a go-ahead.
                     asked = next.remove(at: i).words
                     saidLately = saidLately.suffix(5) + [asked]
+                    if let doing = step.text { agent.mention(doing) }
                     notes.append("\(step.id ?? "") belongs to this task now.")
                 } else { notes.append("There is no \(step.id ?? "") to include any more.") }
                 continue
@@ -810,7 +822,10 @@ final class Session {
                 try await hands.perform(step, on: area, sure: effect != .none, stop: { [weak self] in
                     self == nil || Task.isCancelled || Current.turn != mine
                 })
-            }).value { notes.append(note) }
+            }).value {
+                notes.append(note)
+                if note.contains(Hands.isOpen) { menuAt = step.point(in: area) }
+            }
             changed = changed || step.action != .move
             acted = acted || step.action.acts
         }
@@ -1042,6 +1057,7 @@ final class Session {
         early = nil
         asked = ""
         agent.title = ""
+        agent.mention("")
         agent.question = nil
         review.close()
         agent.phase = voice ? .listening : .idle

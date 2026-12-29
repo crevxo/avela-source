@@ -64,6 +64,9 @@ final class Trial: NSObject {
             // Says something while the chosen AI works, and shows what it does with it. It
             // works in a window of our own, and nothing is really clicked or typed.
             if text == "aside" { await aside(); return NSApp.terminate(nil) }
+            // --try menu File --pid N --out FOLDER: clicks that in a window of that app the way a
+            // request does, and keeps what Avela sees of that window afterwards.
+            if text == "menu" { await menu(); return NSApp.terminate(nil) }
             // Undo and memory with the real Claude Code. Only notes are drawn, and the memory
             // is put back as it was.
             if text == "undo" { await undo(); return NSApp.terminate(nil) }
@@ -95,8 +98,9 @@ final class Trial: NSObject {
             var said = false
             session.trace = { steps, _ in print(at(), steps.map { "\($0.action) \($0.id ?? "") \(($0.text ?? "").replacing("\n", with: " / "))" }) }
             session.pretend(said: task)
-            var quiet = Date()
+            var quiet = Date(), pill = ""
             while Date().timeIntervalSince(start) < 45, Date().timeIntervalSince(quiet) < 1.2 {
+                if host.agent.label != pill { pill = host.agent.label; print(at(), "pill:", pill) }
                 if !host.board.cards.isEmpty, !said { said = true; print(at(), "said"); session.pretend(said: aside) }
                 if host.agent.phase != .listening || !said { quiet = Date() }
                 try? await Task.sleep(for: .milliseconds(20))
@@ -104,6 +108,36 @@ final class Trial: NSObject {
             for (id, card) in host.board.cards.sorted(by: { $0.key < $1.key }) { if case .note(let text, _, _, _) = card.drawing.kind { print("  =", id, text.replacing("\n", with: " / ")) } }
             print("  left:", session.next.map(\.words))
             session.stop()
+        }
+    }
+    private func menu() async {
+        let args = CommandLine.arguments
+        func after(_ name: String) -> String? { args.firstIndex(of: name).flatMap { args.count > $0 + 1 ? args[$0 + 1] : nil } }
+        guard let name = after("menu"), let pid = after("--pid").flatMap(pid_t.init), let out = after("--out") else { return }
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        guard let window = list.first(where: { $0[kCGWindowOwnerPID as String] as? pid_t == pid && ($0[kCGWindowLayer as String] as? Int) == 0 }),
+              let bounds = window[kCGWindowBounds as String] as? NSDictionary, let frame = CGRect(dictionaryRepresentation: bounds),
+              let screen = NSScreen.screens.first(where: { $0.area.intersects(frame) }) else { return print("no window") }
+        let area = screen.area, eyes = Eyes(), hands = Hands()
+        func keep(_ file: String) async {
+            guard let shot = try? await eyes.look(at: screen.display), let image = NSBitmapImageRep(data: shot.jpeg)?.cgImage else { return print("no picture") }
+            let k = Double(image.width) / area.width
+            let part = CGRect(x: (frame.minX - area.minX) * k, y: (frame.minY - area.minY) * k, width: frame.width * k, height: frame.height * k)
+            if let cut = image.cropping(to: part) { try? NSBitmapImageRep(cgImage: cut).representation(using: .png, properties: [:])?.write(to: URL(filePath: out + "/" + file + ".png")) }
+            print(file, "controls:", shot.controls.count, "menu items:", shot.controls.filter { $0.role == "menuitem" }.map(\.name).prefix(12))
+        }
+        await keep("0-before")
+        // --at x,y: a place in the window instead.
+        let place = after("--at").map { $0.split(separator: ",").compactMap { Double($0) } }.map { CGPoint(x: frame.minX + $0[0], y: frame.minY + $0[1]) }
+        guard let middle = await place == nil ? Scan.read(area).controls.first(where: { $0.name == name && frame.contains($0.middle) })?.middle : place else { return print("no control", name) }
+        var step = Step(action: .click)
+        (step.x, step.y) = ((middle.x - area.minX) / area.width * 1000, (middle.y - area.minY) / area.height * 1000)
+        let ready = step, start = Date()
+        do { print("note:", try await Task.detached { try await hands.perform(ready, on: area, stop: { false }) }.value ?? "none") } catch { return print(error.localizedDescription) }
+        print("clicked at", middle, String(format: "%.0f ms", Date().timeIntervalSince(start) * 1000))
+        for (wait, file) in [(0.09, "1-soon"), (0.4, "2-half"), (1.0, "3-later")] {
+            try? await Task.sleep(for: .seconds(wait))
+            await keep(file)
         }
     }
     private func undo() async {

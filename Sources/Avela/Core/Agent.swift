@@ -57,7 +57,21 @@ final class Agent {
         case .connecting: "Connecting…"
         case .listening: "Listening"
         case .paused: question != nil ? "Waiting for you" : signingIn ? "Your turn to sign in" : "Paused"
-        case .thinking, .acting: title.isEmpty ? "Working" : title
+        case .thinking, .acting: !aside.isEmpty ? aside : title.isEmpty ? "Working" : title
+        }
+    }
+    /// What it makes of something that was just said, for a moment instead of the title.
+    private(set) var aside = ""
+    @ObservationIgnored private var asides = 0
+    func mention(_ text: String, next: Bool = false) {
+        asides += 1
+        let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " "), whole = next ? "Next: " + line : line.prefix(1).uppercased() + line.dropFirst()
+        guard !line.isEmpty, whole.count <= Self.longest, !Self.isMessage(line) else { return aside = "" }
+        aside = whole
+        let mine = asides
+        Task {
+            try? await Task.sleep(for: .seconds(3.5))
+            if mine == asides { aside = "" }
         }
     }
     /// The pill holds a few words, not a sentence. A long request says “Working”

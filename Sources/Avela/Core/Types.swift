@@ -20,6 +20,8 @@ struct Step: Equatable, Sendable {
         case screen
         /// Takes what the person said meanwhile into the task at hand.
         case include
+        /// Leaves it for afterwards, and tells the person so.
+        case later
         /// Keeps something for later requests, or drops it again.
         case remember, forget
         /// The person signs in. Avela waits and never sees the password.
@@ -28,7 +30,7 @@ struct Step: Equatable, Sendable {
         /// Only reads files, so nothing on the screen changes.
         var reads: Bool { [.chats, .chat, .copy, .reply, .picture].contains(self) }
         var draws: Bool { [.note, .sketch, .arrow, .clear].contains(self) }
-        var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen && self != .include && self != .remember && self != .forget && !reads }
+        var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen && self != .include && self != .later && self != .remember && self != .forget && !reads }
     }
     /// What the step itself causes. Anything but `none` needs the person's yes.
     enum Effect: String, CaseIterable, Sendable { case none, send, pay, delete, move, run, agree }

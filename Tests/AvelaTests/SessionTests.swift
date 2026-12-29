@@ -37,6 +37,27 @@ import Testing
         #expect(steps.first?.id == "s2" && steps.first?.action.acts == false)
         for bad in [["action": "include"], ["action": "include", "id": "c1"]] { #expect(throws: (any Error).self) { try Steps.parse(["steps": [bad]]) } }
     }
+    @Test func thePillSaysWhatItMakesOfAnAside() {
+        let agent = Agent()
+        agent.phase = .acting
+        agent.name("Party list")
+        agent.mention("adding balloons")
+        #expect(agent.label == "Adding balloons")
+        agent.mention("dentist note", next: true)
+        #expect(agent.label == "Next: dentist note")
+        // A sentence doesn't belong there.
+        agent.mention("I'll add the balloons to it")
+        #expect(agent.label == "Party list")
+    }
+    @Test func aMenuThatAClickClosedIsNoSurprise() async throws {
+        func note(_ before: Hands.Menu?, _ after: Hands.Menu?) async throws -> String? { try await Hands.menuNote(before, { false }) { after } }
+        let shut = Hands.Menu(name: "File", open: false), open = Hands.Menu(name: "File", open: true)
+        #expect(try await note(shut, open)?.contains("is open now") == true)
+        #expect(try await note(open, shut)?.contains("this click closed it") == true)
+        #expect(try await note(shut, shut)?.contains("didn't open") == true)
+        #expect(try await note(nil, open) == nil)
+        #expect(try await note(shut, nil) == nil)
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))
