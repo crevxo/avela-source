@@ -108,7 +108,7 @@ import Testing
         window.contentView = view
         view.layoutSubtreeIfNeeded()
         RunLoop.main.run(until: .now + 0.1)
-        let middle = CGPoint(x: 230, y: 300 - 5 - Presence.size / 2)
+        let middle = CGPoint(x: 230, y: 300 - Bar.top - Presence.size / 2)
         let drop = try #require(view.hitTest(view.superview!.convert(middle, from: nil)) as? TouchView)
         // Its corners are outside the circle, and the pill below has its own button.
         #expect(!(view.hitTest(view.superview!.convert(CGPoint(x: middle.x + 21, y: middle.y + 21), from: nil)) is TouchView))
@@ -147,15 +147,62 @@ import Testing
         #expect(a.contains(large) && large.width == 1710)
         #expect(Quick.step("move this to the other monitor")?.text == "next" && (try? Steps.parse(["steps": [["action": "screen"]]]))?.first?.action == .screen)
     }
-    @Test func theDropGoesStraightToItsIconAndFast() {
-        let slot = CGPoint(x: 1300, y: 1060), bar = CGPoint(x: 855, y: 30)
-        #expect(FlightView.spot(0, slot, bar).at == slot && FlightView.spot(1, slot, bar).at == bar)
-        // A straight line, the same slant all the way.
-        let half = FlightView.spot(0.5, slot, bar)
-        #expect(half.at == CGPoint(x: 1077.5, y: 545) && half.tangent == FlightView.spot(0.1, slot, bar).tangent)
-        // It's quick: the way home is over in a quarter of a second.
-        #expect(FlightView.time(false) * FlightView.lands < 0.25 && FlightView.time(true) < 0.3)
-        #expect(FlightView.way(0, up: false) == 0 && abs(FlightView.way(FlightView.lands, up: false) - 1) < 1e-9)
+    @Test func flightOpensIntoTheBarBeforeItSettles() {
+        let slot = CGPoint(x: 500, y: 900), bar = CGPoint(x: 100, y: 100)
+        let target = CGSize(width: 240, height: 35)
+        func pose(_ t: Double) -> FlightPose {
+            FlightPose(seconds: t, up: true, slot: slot, hole: 33, bar: bar, target: target, drop: false)
+        }
+        let first = pose(0), early = pose(0.05), middle = pose(0.10)
+        #expect(first.at == slot && first.size == CGSize(width: 33, height: 33) && first.glass == 0)
+        #expect(abs(early.at.x - 367) < 2 && abs(early.at.y - 736) < 2)
+        #expect(abs(middle.at.y - 505) < 2 && abs(middle.size.width - 72) < 2)
+        #expect(middle.blur > 8 && middle.opacity < 0.4 && middle.shear > 0)
+        #expect(pose(0.16).ink == 0 && pose(0.2).ink > 0.45 && pose(0.24).ink > 0.9)
+        #expect(pose(0.24).at.y > bar.y && pose(0.24).glass == 1)
+        #expect(pose(0.33).size.width > 246 && pose(0.33).size.width < 249)
+        #expect(pose(0.4).at.y < bar.y - 3 && pose(0.4).at.y > bar.y - 5)
+        let end = pose(FlightPose.duration(true))
+        #expect(end.at == bar && end.size == target && end.ink == 1 && end.opacity == 1)
+        #expect(end.blur == 0 && end.shear == 0)
+        #expect(pose(FlightPose.duration(true) - 0.025).at == bar)
+    }
+    @Test func flightReturnsToTheIcon() {
+        let slot = CGPoint(x: -500, y: 900), bar = CGPoint(x: -100, y: 100)
+        func pose(_ t: Double) -> FlightPose {
+            FlightPose(seconds: t, up: false, slot: slot, hole: 33, bar: bar,
+                       target: CGSize(width: 240, height: 35), drop: false)
+        }
+        #expect(pose(0).at == bar && pose(0).ink == 1 && pose(0).size.width == 240)
+        #expect(pose(0.033).ink > 0 && pose(0.05).ink == 0)
+        let middle = pose(0.10)
+        #expect(abs(middle.at.x + 303) < 2 && abs(middle.at.y - 590) < 2)
+        #expect(middle.shear < 0 && middle.blur > 8 && abs(middle.size.width - 102) < 3)
+        #expect(pose(0.2).at.y < 850 && pose(0.3).at.y > 893 && pose(0.3).glass == 0)
+        let end = pose(FlightPose.duration(false))
+        #expect(end.at == slot && end.size == CGSize(width: 33, height: 33))
+        #expect(end.opacity == 1 && end.shear == 0 && end.blur == 0)
+        #expect(pose(FlightPose.duration(false) - 0.025).at == slot)
+    }
+    @Test func flightFitsTheDropAndLongDrafts() {
+        let agent = Agent()
+        #expect(Bar.width(of: agent) == 240)
+        agent.hint = String(repeating: "long hint ", count: 12)
+        #expect(Bar.width(of: agent) == 440)
+        agent.draft = "Hello"
+        #expect(Bar.width(of: agent) == 240)
+        let drop = CGSize(width: Presence.size, height: Presence.size)
+        for up in [false, true] {
+            for t in stride(from: 0.0, through: 0.7, by: 1.0 / 120) {
+                let pose = FlightPose(seconds: t, up: up, slot: CGPoint(x: 72, y: 300), hole: 20,
+                                      bar: CGPoint(x: 72, y: 20), target: drop, drop: true)
+                #expect(pose.at.x == 72 && pose.shear == 0 && pose.size.width == pose.size.height)
+                if t >= FlightPose.duration(up) {
+                    #expect(pose.size.width == (up ? Presence.size : 20))
+                    #expect(pose.ink == (up ? 1 : 0))
+                }
+            }
+        }
     }
     @Test func aTaskIsOverUnlessItAsksSomething() {
         #expect(Session.isOver("", acted: true) && Session.isOver("It is 4 pm.", acted: false))

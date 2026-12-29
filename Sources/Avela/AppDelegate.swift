@@ -25,6 +25,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             Slot.draw(into: CommandLine.arguments[i + 1])
             return NSApp.terminate(nil)
         }
+        agent.close = { [weak self] in self?.tuck() }
         agent.menu = { [weak self] in self?.dropMenu() }
         session.currentScreen = { [weak self] in self?.bar.screen }
         session.stepAside = { [weak self] in self?.bar.panel.ignoresMouseEvents = $0 }

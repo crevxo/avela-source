@@ -8,6 +8,7 @@ final class Agent {
     /// A copy that stays as it is while the other goes on.
     init(like other: Agent) {
         (phase, title, signingIn, question) = (other.phase, other.title, other.signingIn, other.question)
+        (hint, draft) = (other.hint, other.draft)
     }
     enum Phase { case idle, connecting, listening, thinking, acting, paused }
 
@@ -39,6 +40,8 @@ final class Agent {
     @ObservationIgnored var stop: () -> Void = {}
     /// A click on the drop.
     @ObservationIgnored var tap: () -> Void = {}
+    /// The X on the bar: back into the Dock.
+    @ObservationIgnored var close: () -> Void = {}
     /// What a right click on it offers.
     @ObservationIgnored var menu: () -> NSMenu? = { nil }
     var tapLabel: String {

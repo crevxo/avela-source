@@ -140,6 +140,11 @@ final class Gallery {
         func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: area.minX + x, y: area.maxY - y) }
         agent.phase = .idle
         await photo(path + "-1-idle")
+        // As if the mouse were on the bar.
+        func near(_ view: NSView?) -> NearbyView? { view as? NearbyView ?? view?.subviews.lazy.compactMap(near).first }
+        near(host.bar.panel.contentView)?.changed(true)
+        await photo(path + "-1b-near", 0.4)
+        near(host.bar.panel.contentView)?.changed(false)
         agent.phase = .connecting
         await photo(path + "-2-connecting", 0.16)
         agent.phase = .listening

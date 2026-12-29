@@ -20,7 +20,7 @@ final class Pointer {
         view.sizingOptions = []
         panel.contentView = view
         panel.ignoresMouseEvents = true
-        panel.level = .screenSaver
+        panel.level = .pointer
     }
 
     /// Glides to a point in global points from the top left.

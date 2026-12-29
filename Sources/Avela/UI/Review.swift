@@ -26,6 +26,7 @@ final class Review {
         let size = view.fittingSize
         view.sizingOptions = []
         panel.contentView = view
+        panel.level = .question
         var at = spot.map { CGPoint(x: $0.x + 6, y: $0.y + 14) } ?? CGPoint(x: below.x - size.width / 2, y: below.y - size.height)
         let screen = NSScreen.screens.first { $0.frame.contains(spot ?? below) } ?? NSScreen.main
         if let area = screen?.visibleFrame {

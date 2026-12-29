@@ -27,13 +27,52 @@ struct Bar: View {
                 .transition(.scale(scale: 0.2, anchor: .bottom).combined(with: .opacity))
             }
         }
+        // Over the glass, not in it, or the bar would be drawn on top.
+        .overlay(alignment: .top) {
+            if !drop { closer.frame(width: barWidth, alignment: .leading).offset(x: -6, y: -6) }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .padding(.top, 5)
+        .padding(.top, Self.top)
         .animation(.spring(duration: 0.42, bounce: 0.18), value: drop)
         .animation(.smooth(duration: 0.25), value: agent.label)
         .environment(\.colorScheme, .dark)
     }
 
+    /// On the corner, while the mouse is at the bar.
+    private var closer: some View {
+        Button(action: agent.close) {
+            Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(.white)
+                .frame(width: 22, height: 22)
+                .background(Color(white: 0.24), in: .circle)
+                .overlay(Circle().strokeBorder(.white.opacity(0.28), lineWidth: 0.7))
+                .contentShape(.circle)
+        }
+        .buttonStyle(.plain)
+        .help("Put away")
+        .accessibilityLabel("Put away")
+        .opacity(over ? 1 : 0)
+        .scaleEffect(over ? 1 : 0.6)
+        .allowsHitTesting(over)
+        .animation(.easeOut(duration: 0.14), value: over)
+    }
+    /// The bar as it looks, for while it flies. Everything is where the real one has it.
+    struct Words: View {
+        let agent: Agent
+        var body: some View {
+            HStack(spacing: 6) {
+                Text(agent.draft.isEmpty ? agent.hint.isEmpty ? "Control computer" : agent.hint : agent.draft).lineLimit(1)
+                Spacer(minLength: 0)
+                Image(systemName: agent.draft.isEmpty ? "mic" : "arrow.up").font(.system(size: 13, weight: .medium)).frame(width: 24, height: 24)
+                    .background(agent.draft.isEmpty ? .clear : Mark.hue, in: .circle)
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.leading, 15)
+            .padding(.trailing, 6)
+        }
+    }
+    /// From the top of the window. The X reaches a little above the bar.
+    static let top: CGFloat = 5 + roof, roof: CGFloat = 8
     /// Between the drop and the pill.
     static let gap: CGFloat = 7
     private var drop: Bool { agent.working }
@@ -60,15 +99,19 @@ struct Bar: View {
         .foregroundStyle(.white)
         .padding(.leading, 15)
         .padding(.trailing, 6)
-        .frame(width: barWidth, height: 35)
+        .frame(width: barWidth, height: Self.height)
         .background(.black.opacity(0.28), in: .capsule)
         .glassEffect(.regular.tint(shade).interactive(), in: .capsule)
         .glassEffectID("words", in: glass)
+        .background { Nearby(over: $over).padding(-8) }
+        .onDisappear { over = false }
     }
 
-    private var barWidth: CGFloat {
+    static let height: CGFloat = 35
+    private var barWidth: CGFloat { Self.width(of: agent) }
+    static func width(of agent: Agent) -> CGFloat {
         let words = agent.draft.isEmpty ? agent.hint : agent.draft
-        return max(240, min(440, Self.width(words, 13) + 64))
+        return max(240, min(440, width(words, 13) + 64))
     }
     static func width(_ text: String, _ size: CGFloat) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: .semibold)]).width) + 2
@@ -95,6 +138,24 @@ struct Bar: View {
     }
 }
 
+/// Whether the mouse is here. SwiftUI only tells that in a window that is in use.
+private struct Nearby: NSViewRepresentable {
+    @Binding var over: Bool
+    func makeNSView(context: Context) -> NearbyView { NearbyView() }
+    func updateNSView(_ view: NearbyView, context: Context) { view.changed = { over = $0 } }
+}
+final class NearbyView: NSView {
+    var changed: (Bool) -> Void = { _ in }
+    /// Clicks are for what is on top of it.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        super.updateTrackingAreas()
+    }
+    override func mouseEntered(with event: NSEvent) { changed(true) }
+    override func mouseExited(with event: NSEvent) { changed(false) }
+}
 private struct PillGlass: ViewModifier {
     let flies: Bool
     func body(content: Content) -> some View {
@@ -168,6 +229,12 @@ private struct Sweep: ViewModifier {
     }
 }
 
+extension NSWindow.Level {
+    /// Above every other app, the menu bar and things that live in the notch. Among
+    /// Avela's own, notes are the lowest and the pointer goes over all of them.
+    static let notes = top(0), bar = top(1), question = top(2), flight = top(3), pointer = top(4)
+    private static func top(_ i: Int) -> NSWindow.Level { .init(Int(CGWindowLevelForKey(.assistiveTechHighWindow)) + i) }
+}
 /// Floats over everything, on every Space, without taking the app you're in
 /// out of front.
 class FloatingPanel: NSPanel {
@@ -179,7 +246,7 @@ class FloatingPanel: NSPanel {
             contentRect: CGRect(origin: .zero, size: size),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
         )
-        level = .statusBar
+        level = .bar
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
         backgroundColor = .clear
         isOpaque = false
@@ -205,6 +272,7 @@ final class BarWindow {
     init(_ agent: Agent) {
         self.agent = agent
         panel.takesKeys = true
+        flight.words = agent
         let view = NSHostingView(rootView: Bar(agent: agent))
         view.sizingOptions = []
         panel.contentView = view
@@ -212,14 +280,15 @@ final class BarWindow {
     let flight = Flight()
     /// Where the bar rests, in screen points.
     private var place: CGRect {
-        CGRect(x: panel.frame.midX - 120, y: panel.frame.maxY - 40, width: 240, height: 35)
+        let width = Bar.width(of: agent)
+        return CGRect(x: panel.frame.midX - width / 2, y: panel.frame.maxY - Bar.top - Bar.height, width: width, height: Bar.height)
     }
     /// The app that was in front before ours, which gets the keyboard back.
     private var before: NSRunningApplication?
 
     /// The middle of the drop, or nil while it is in the Dock.
     var drop: CGPoint? {
-        flight.isOut ? CGPoint(x: panel.frame.midX, y: panel.frame.maxY - 5 - Presence.size / 2) : nil
+        flight.isOut ? CGPoint(x: panel.frame.midX, y: panel.frame.maxY - Bar.top - Presence.size / 2) : nil
     }
 
     /// Comes out of the Dock, as the bar or as the drop alone.
@@ -234,7 +303,7 @@ final class BarWindow {
         }
     }
     private var dropPlace: CGRect {
-        CGRect(x: panel.frame.midX - Presence.size / 2, y: panel.frame.maxY - 5 - Presence.size, width: Presence.size, height: Presence.size)
+        CGRect(x: panel.frame.midX - Presence.size / 2, y: panel.frame.maxY - Bar.top - Presence.size, width: Presence.size, height: Presence.size)
     }
     /// Goes back into it. Call this before the work is stopped, while it still
     /// shows whether it is the drop or the bar.
@@ -290,7 +359,7 @@ final class BarWindow {
         else { return }
         screen = next
         let area = next.visibleFrame
-        panel.setFrameOrigin(CGPoint(x: area.midX - panel.frame.width / 2 + Self.aside, y: area.maxY - panel.frame.height))
+        panel.setFrameOrigin(CGPoint(x: area.midX - panel.frame.width / 2 + Self.aside, y: area.maxY + Bar.roof - panel.frame.height))
         moved(next)
     }
     /// Gives the keyboard back to the app you were in, or the AI's typing would

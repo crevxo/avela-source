@@ -60,6 +60,8 @@ final class DragHelp {
         view.sizingOptions = []
         let panel = FloatingPanel(size: Self.sizes(state).wide)
         panel.contentView = view
+        // The Mac's own questions about permissions have to stay on top of it.
+        panel.level = .statusBar
         self.panel = panel
         open(first, world)
         checking = Task { [weak self] in

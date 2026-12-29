@@ -44,4 +44,40 @@ struct BoardTests {
         #expect(lines() == 3)
         board.close()
     }
+    @Test func everythingOfItsOwnIsOnTop() {
+        _ = NSApplication.shared
+        let highest = [CGWindowLevelKey.mainMenuWindow, .statusWindow, .popUpMenuWindow, .screenSaverWindow, .overlayWindow].map { Int(CGWindowLevelForKey($0)) }.max()!
+        let own: [NSWindow.Level] = [.notes, .bar, .question, .flight, .pointer]
+        #expect(own.allSatisfy { $0.rawValue > highest } && own == own.sorted { $0.rawValue < $1.rawValue })
+        #expect(FloatingPanel(size: CGSize(width: 10, height: 10)).level == .bar && Card(.init(kind: .sketch(.zero, []), at: .zero)).panel.level == .notes)
+    }
+    /// The real bar in a window that isn't in use, with the mouse on it.
+    @Test func theBarHasAnXWhileTheMouseIsThere() throws {
+        _ = NSApplication.shared
+        let agent = Agent(), window = FloatingPanel(size: CGSize(width: 460, height: 300)), view = NSHostingView(rootView: Bar(agent: agent))
+        var closed = 0
+        agent.close = { closed += 1 }
+        view.sizingOptions = []
+        window.contentView = view
+        window.setFrameOrigin(CGPoint(x: -4000, y: -4000))
+        window.orderFrontRegardless()
+        defer { window.close() }
+        RunLoop.main.run(until: .now + 0.2)
+        func find(_ view: NSView) -> NearbyView? { view as? NearbyView ?? view.subviews.lazy.compactMap(find).first }
+        let near = try #require(find(view))
+        // On the corner: the bar is 240 wide, in the middle.
+        let corner = CGPoint(x: 230 - 120 + 5, y: 300 - Bar.top - 5)
+        func click() {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: kind, location: corner, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+            }
+            RunLoop.main.run(until: .now + 0.1)
+        }
+        click()
+        #expect(closed == 0)
+        near.changed(true)
+        RunLoop.main.run(until: .now + 0.4)
+        click()
+        #expect(closed == 1)
+    }
 }

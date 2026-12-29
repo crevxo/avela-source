@@ -30,7 +30,10 @@ final class Card {
     @ObservationIgnored let panel = FloatingPanel(size: CGSize(width: 40, height: 40))
     /// The close button, in screen points.
     @ObservationIgnored var knob = CGPoint.zero
-    init(_ drawing: Drawing) { self.drawing = drawing }
+    init(_ drawing: Drawing) {
+        self.drawing = drawing
+        panel.level = .notes
+    }
     static func wipe(_ width: CGFloat) -> Double { max(0.08, min(0.3, width / 2400)) }
 }
 

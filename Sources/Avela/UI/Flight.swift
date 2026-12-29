@@ -10,11 +10,14 @@ final class Flight {
     /// How long the drop lies still over the icon while the Dock changes it below.
     private static let rest = 0.06
 
+    /// Whose words the bar shows on its way.
+    weak var words: Agent?
+
     /// Leaves from the Dock icon. `landed` is when the real bar takes over. With an
     /// agent it is the drop, and its pill comes along.
     func out(to bar: CGRect, on screen: NSScreen, with agent: Agent? = nil, landed: @escaping () -> Void) {
         isOut = true
-        fly(from: Self.slot(on: screen), to: bar, on: screen, up: true, agent.map { Pill(agent: $0, flies: true) }, landed)
+        fly(from: Self.slot(on: screen), to: bar, on: screen, up: true, agent ?? words ?? Agent(), drop: agent != nil, landed)
         let mine = turn, empty = Self.emptySlot
         Task {
             // Once the drop lies over the icon, or its place would flash empty.
@@ -25,41 +28,42 @@ final class Flight {
     func home(from bar: CGRect, on screen: NSScreen, with agent: Agent? = nil) {
         isOut = false
         // What it says now. The work is over by the time it gets there.
-        let still = agent.map { Agent(like: $0) }
-        fly(from: Self.slot(on: screen), to: bar, on: screen, up: false, still.map { Pill(agent: $0, flies: true) }) {
+        let still = (agent ?? words).map { Agent(like: $0) } ?? Agent()
+        fly(from: Self.slot(on: screen), to: bar, on: screen, up: false, still, drop: agent != nil) {
             NSApp.applicationIconImage = nil
         }
     }
 
-    private func fly(from slot: CGRect, to bar: CGRect, on screen: NSScreen, up: Bool, _ pill: Pill?, _ landed: @escaping () -> Void) {
+    private func fly(from slot: CGRect, to bar: CGRect, on screen: NSScreen, up: Bool, _ agent: Agent, drop: Bool, _ landed: @escaping () -> Void) {
         turn += 1
         let mine = turn
         panel?.close()
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return landed() }
-        let panel = FloatingPanel(size: screen.frame.size)
+        let panel = FloatingPanel(size: screen.frame.size), start = FlightStart()
         self.panel = panel
-        panel.level = .screenSaver
+        panel.level = .flight
         panel.ignoresMouseEvents = true
         panel.setFrameOrigin(screen.frame.origin)
         func inside(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX - screen.frame.minX, y: screen.frame.maxY - r.midY) }
         let view = NSHostingView(rootView: FlightView(
-            slot: inside(slot), hole: slot.width, bar: inside(bar), size: bar.size, up: up, pill: pill, began: .now + (up ? Self.rest : 0)
+            slot: inside(slot), hole: slot.width, bar: inside(bar), size: bar.size, up: up, agent: agent, drop: drop, start: start
         ))
         view.sizingOptions = []
         panel.contentView = view
         panel.orderFrontRegardless()
+        panel.displayIfNeeded()
+        let began = Date.now + (up ? Self.rest : 0)
+        start.at = began
         Task {
-            try? await Task.sleep(for: .seconds(FlightView.time(up) + (up ? Self.rest : 0)))
+            try? await Task.sleep(for: .seconds(began.timeIntervalSinceNow + FlightPose.duration(up)))
             guard mine == turn else { return }
             landed()
             // The bar is there before this one goes, so nothing flickers.
-            if up { try? await Task.sleep(for: .milliseconds(30)) } else {
-                // The drop in the icon takes over from the one that flew.
-                try? await Task.sleep(for: .milliseconds(50))
-                await NSAnimationContext.runAnimationGroup {
-                    $0.duration = 0.12
-                    panel.animator().alphaValue = 0
-                }
+            try? await Task.sleep(for: .milliseconds(up ? 30 : 50))
+            // The real one takes over from the one that flew.
+            await NSAnimationContext.runAnimationGroup {
+                $0.duration = 0.12
+                panel.animator().alphaValue = 0
             }
             if self.panel === panel { self.panel = nil }
             panel.close()
@@ -108,6 +112,93 @@ final class Flight {
     }()
 }
 
+/// Where it is and what it looks like at a moment of the flight.
+struct FlightPose {
+    let at: CGPoint
+    let size: CGSize
+    let glass: Double
+    let ink: Double
+    let opacity: Double
+    let blur: Double
+    let shear: Double
+
+    static func duration(_ up: Bool) -> Double { up ? 0.65 : 0.50 }
+
+    init(seconds: Double, up: Bool, slot: CGPoint, hole: CGFloat, bar: CGPoint, target: CGSize, drop: Bool) {
+        let t = max(0, seconds)
+        let start = up ? slot : bar, end = up ? bar : slot
+        let dx = end.x - start.x, dy = end.y - start.y
+
+        // Settle on the exact point before swapping windows.
+        let tail = min(1, max(0, (Self.duration(up) - t - 0.032) / 0.08))
+        let weight = tail * tail * (3 - 2 * tail)
+
+        // Each axis has its own spring. Velocity is in trips per second.
+        func spring(_ response: Double, _ damping: Double, _ velocity: Double) -> Double {
+            if t == 0 { return 0 }
+            let w = 2 * Double.pi / response
+            let decay = damping * w, frequency = w * sqrt(1 - damping * damping)
+            let wave = cos(frequency * t) + (decay - velocity) / frequency * sin(frequency * t)
+            return max(0, 1 - weight * exp(-decay * t) * wave)
+        }
+        let x = up ? spring(0.416, 0.885, 5.94) : spring(0.367, 0.899, -1.86)
+        let y = up ? spring(0.434, 0.861, 1.25) : spring(0.354, 0.903, 2.76)
+        at = tail == 0 ? end : CGPoint(x: start.x + dx * x, y: start.y + dy * y)
+
+        // Interpolate in milliseconds, independent of the refresh rate.
+        func track(_ keys: [(Double, Double)]) -> Double {
+            let ms = t * 1000
+            var (a, value) = keys[0]
+            for (b, next) in keys.dropFirst() {
+                if ms <= b { return value + (next - value) * (ms - a) / (b - a) }
+                (a, value) = (b, next)
+            }
+            return value
+        }
+
+        let swell, spread, flat, slant: Double
+        if up {
+            swell = track([(0, 1), (17, 1.28), (33, 1.6)])
+            spread = track([(0, 0), (67, 0), (83, 0.025), (100, 0.10), (150, 0.475),
+                            (200, 0.805), (217, 0.895), (233, 0.95), (267, 1.01),
+                            (300, 1.034), (333, 1.037), (400, 1.018), (483, 1)])
+            flat = track([(0, 0), (83, 0), (100, 0.27), (117, 0.85), (133, 1)])
+            glass = track([(0, 0), (67, 0), (100, 0.35), (133, 1)])
+            ink = track([(0, 0), (167, 0), (183, 0.22), (200, 0.52), (233, 0.9), (300, 1)])
+            opacity = track([(0, 1), (17, 0.94), (50, 0.63), (83, 0.32), (100, 0.3),
+                             (150, 0.5), (183, 0.53), (217, 0.86), (233, 1)])
+            blur = track([(0, 0), (17, 3), (33, 8.5), (100, 10), (150, 7), (183, 4), (217, 0)])
+            slant = track([(0, 0), (33, 0.2), (100, 0.2), (133, 0.08), (183, 0.05), (217, 0)])
+        } else {
+            swell = track([(0, 1.57), (167, 1.57), (200, 1.42), (233, 1.2), (283, 1)])
+            spread = track([(0, 1), (17, 0.94), (50, 0.625), (83, 0.36), (117, 0.18),
+                            (150, 0.08), (183, 0.03), (217, 0)])
+            flat = track([(0, 1), (83, 1), (117, 0.65), (167, 0)])
+            glass = flat
+            ink = track([(0, 1), (17, 0.9), (33, 0.45), (50, 0)])
+            opacity = track([(0, 1), (17, 0.94), (50, 0.43), (83, 0.31), (117, 0.45),
+                             (150, 0.76), (200, 1)])
+            blur = track([(0, 0), (17, 0.6), (33, 2), (50, 10.5), (83, 10), (133, 7),
+                          (183, 3), (250, 0)])
+            slant = track([(0, 0), (17, 0), (50, 0.16), (167, 0.16), (217, 0.09), (267, 0)])
+        }
+
+        let diameter = hole * swell
+        let width = diameter + (target.width - diameter) * spread
+        let height = diameter + (target.height - diameter) * flat
+        size = spread == 1 ? target : CGSize(width: width, height: drop ? width : height)
+        // Only the sides lean. The line of type stays level.
+        shear = slant * max(-1, min(1, 2.4 * dx * dy / max(1, dx * dx + dy * dy)))
+    }
+}
+
+/// Set once the first picture is on the screen, so that no part of the way is lost
+/// while the window is still being made.
+@MainActor @Observable
+final class FlightStart {
+    var at: Date?
+}
+
 struct FlightView: View {
     let slot: CGPoint
     /// How wide the drop is in the icon.
@@ -115,93 +206,65 @@ struct FlightView: View {
     let bar: CGPoint
     let size: CGSize
     let up: Bool
-    /// Below the drop, and as open as the drop is far.
-    let pill: Pill?
-    let began: Date
-
-    static func time(_ up: Bool) -> Double { up ? 0.28 : 0.30 }
-    /// When it touches the icon on its way home. The rest is for coming to rest.
-    static let lands = 0.72
-    /// How fast it still is then, next to its average.
-    private static let touch = 0.5
-
-    /// How far along the way it is.
-    static func way(_ t: Double, up: Bool) -> Double {
-        if up { return 1 - pow(1 - pow(max(0, min(1, t)), 1.2), 3) }
-        // Off at once, and a little slower where it lands.
-        let x = max(0, min(1, t / lands)), start = 1.2
-        return (start + touch - 2) * x * x * x + (3 - 2 * start - touch) * x * x + start * x
-    }
-    /// Straight from one to the other, whichever way that slants.
-    static func spot(_ high: Double, _ slot: CGPoint, _ bar: CGPoint) -> (at: CGPoint, tangent: Angle) {
-        (
-            CGPoint(x: slot.x + (bar.x - slot.x) * high, y: slot.y + (bar.y - slot.y) * high),
-            Angle(radians: atan2(bar.y - slot.y, bar.x - slot.x))
-        )
-    }
+    let agent: Agent
+    /// The drop with its pill, or the bar.
+    let drop: Bool
+    let start: FlightStart
 
     var body: some View {
         TimelineView(.animation) { clock in
-            let t = max(0, min(1, clock.date.timeIntervalSince(began) / Self.time(up)))
-            let gone = Self.way(t, up: up)
-            // How far up it is, whichever way it goes.
-            let high = up ? gone : 1 - gone
-            // From 0 to 1, from the way itself, so it never jumps.
-            let speed = min(1, max(0, (Self.way(t + 0.01, up: up) - Self.way(t - 0.01, up: up)) / 0.02 / 3))
-            // A drop near the Dock, a bar near the top.
-            let wide = smooth(0.22, 0.86, high)
-            let width = hole + (size.width - hole) * wide, height = hole + (size.height - hole) * wide
-            // Near the Dock it turns into the very drop of the icon, long before it
-            // lies there. Nobody sees one being swapped for the other then.
-            let own = 1 - smooth(0.16, 0.6, high)
-            // It is drawn out along its way. Where it lands, that swings out in the icon.
-            let rest = up ? 0 : max(0, t - Self.lands) / (1 - Self.lands)
-            let turn = 2.4 * Double.pi * rest, still = 0.26 * Self.touch / Self.lands / 3
-            let drawn = rest > 0
-                ? exp(-3.5 * rest) * (1 - rest) * (still * cos(turn) - 0.17 * sin(turn))
-                : 0.26 * speed * (1 - wide)
-            let (at, tangent) = Self.spot(high, slot, bar)
+            let seconds = start.at.map { clock.date.timeIntervalSince($0) } ?? 0
+            let pose = FlightPose(seconds: seconds, up: up, slot: slot, hole: hole, bar: bar, target: size, drop: drop)
             ZStack {
-            ZStack {
-                // On its way to being the drop, it stays one.
-                Capsule()
-                    .fill(Color(white: 0.24).opacity(0.86))
-                    .stroke(.white.opacity(0.16), lineWidth: 0.7)
-                    .opacity(size.width > 60 ? smooth(0.25, 0.6, high) : 0)
-                Presence(phase: size.width > 60 ? .acting : .listening, level: { 0 }, rate: 120, calm: 1 - smooth(0.45, 0.95, high))
-                    .scaleEffect(x: width / 46, y: height / 46)
-                    .opacity(own >= 1 ? 0 : size.width > 60 ? 1 - smooth(0.3, 0.62, high) : 1)
-                if own > 0, let ball = Flight.ball {
-                    Image(nsImage: ball).resizable().interpolation(.high)
-                        .frame(width: height / Slot.drop, height: height / Slot.drop)
-                        .opacity(own)
-                }
-            }
-            .frame(width: width, height: height)
-            // Turned there and back, so only the stretch follows the way.
-            .rotationEffect(-tangent)
-            .scaleEffect(x: 1 + drawn, y: 1 / (1 + drawn).squareRoot())
-            .rotationEffect(tangent)
-            .blur(radius: 6 * speed * smooth(0.08, 0.4, high))
-            .position(at)
-            if let pill {
-                let open = smooth(0.12, 0.9, high)
-                pill
-                    .fixedSize()
-                    .scaleEffect(x: 0.25 + 0.75 * open, y: 0.45 + 0.55 * open, anchor: .top)
-                    .opacity(smooth(0.1, 0.55, high))
+                thing(pose).position(pose.at)
+                if drop {
                     // Its top edge keeps its distance from the drop.
-                    .frame(width: 440, height: 80, alignment: .top)
-                    .position(x: at.x, y: at.y + height / 2 + Bar.gap * open + 40)
-                    .allowsHitTesting(false)
-            }
+                    Pill(agent: agent, flies: true)
+                        .fixedSize()
+                        .scaleEffect(0.4 + 0.6 * pose.ink, anchor: .top)
+                        .opacity(pose.ink)
+                        .frame(width: 440, height: 80, alignment: .top)
+                        .position(x: pose.at.x, y: pose.at.y + pose.size.height / 2 + Bar.gap + 40)
+                }
             }
         }
         .environment(\.colorScheme, .dark)
+        .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-    private func smooth(_ a: Double, _ b: Double, _ x: Double) -> Double {
-        let t = max(0, min(1, (x - a) / (b - a)))
-        return t * t * (3 - 2 * t)
+    private func thing(_ pose: FlightPose) -> some View {
+        let width = pose.size.width, height = pose.size.height
+        // Blurred more along the way than across it.
+        let squeeze = 1 / (1 + pose.blur * 0.25)
+        return ZStack {
+            Group {
+                if drop {
+                    Presence(phase: agent.phase, level: { 0 }, rate: 120, calm: 1 - pose.glass)
+                } else {
+                    // Real glass takes a moment to appear, and by then this is over.
+                    Bar.Words(agent: agent).opacity(pose.ink)
+                        .frame(width: size.width, height: size.height)
+                        // Still some of the drop's blue until the words are there, or it would
+                        // be lost on a dark screen.
+                        .background(Color(red: 0.46, green: 0.56, blue: 0.68).mix(with: Color(white: 0.24), by: pose.ink).opacity(0.86), in: .capsule)
+                        .overlay(Capsule().strokeBorder(.white.opacity(0.16), lineWidth: 0.7))
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .scaleEffect(x: width / size.width, y: height / size.height)
+            .opacity(pose.glass)
+            // Near the Dock it is the very drop of the icon.
+            if pose.glass < 1, let ball = Flight.ball {
+                Image(nsImage: ball).resizable().interpolation(.high)
+                    .frame(width: width / Slot.drop, height: height / Slot.drop)
+                    .opacity(1 - pose.glass)
+            }
+        }
+        .frame(width: width, height: height)
+        .scaleEffect(y: squeeze)
+        .blur(radius: pose.blur * squeeze)
+        .scaleEffect(y: 1 / squeeze)
+        .transformEffect(CGAffineTransform(a: 1, b: 0, c: pose.shear, d: 1, tx: -pose.shear * height / 2, ty: 0))
+        .opacity(max(pose.opacity, 0.68 * pose.glass))
     }
 }
