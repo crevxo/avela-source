@@ -35,6 +35,7 @@ final class Card {
     @ObservationIgnored let panel = FloatingPanel(size: CGSize(width: 40, height: 40))
     /// The close button, in screen points.
     @ObservationIgnored var knob = CGPoint.zero
+    @ObservationIgnored var close: () -> Void = {}
     init(_ drawing: Drawing) {
         self.drawing = drawing
         panel.level = .notes
@@ -86,7 +87,7 @@ final class Board {
             order.append(id)
             let view = CardHost(rootView: CardView(card: card))
             view.card = card
-            view.close = { [weak self] in self?.close(id) }
+            card.close = { [weak self] in self?.close(id) }
             view.sizingOptions = []
             card.panel.contentView = view
             card.panel.ignoresMouseEvents = true
@@ -182,7 +183,6 @@ final class Board {
 /// drawn, and of glass that is no more than the X.
 private final class CardHost: NSHostingView<CardView> {
     weak var card: Card?
-    var close: () -> Void = {}
 
     private func isOnKnob(_ place: CGPoint, within reach: CGFloat) -> Bool {
         guard let card, let window, !card.leaving else { return false }
@@ -202,9 +202,8 @@ private final class CardHost: NSHostingView<CardView> {
         guard let card, card.pressed else { return super.mouseUp(with: event) }
         card.pressed = false
         // Let go somewhere else, it was a change of mind.
-        if isOnKnob(event.locationInWindow, within: 20) { close() }
+        if isOnKnob(event.locationInWindow, within: 20) { card.close() }
     }
-    override func accessibilityPerformPress() -> Bool { close(); return true }
 }
 
 private struct CardView: View {
@@ -227,6 +226,8 @@ private struct CardView: View {
                     .allowsHitTesting(false)
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel("Close")
+                    // For VoiceOver. The mouse goes through the host.
+                    .accessibilityAction { card.close() }
                     .position(knob)
                     .opacity(card.over ? 1 : 0)
                     .animation(.easeOut(duration: 0.12), value: card.over)
