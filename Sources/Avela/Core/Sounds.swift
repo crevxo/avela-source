@@ -3,7 +3,7 @@ import AVFoundation
 /// Small sounds for what can be missed when you look elsewhere.
 @MainActor
 final class Sounds {
-    enum Name: String, CaseIterable { case start, end, heard, done, ask, trouble, note, close }
+    enum Name: String, CaseIterable { case start, end, heard, done, ask, trouble, note }
     static let shared = Sounds()
 
     var on: Bool {

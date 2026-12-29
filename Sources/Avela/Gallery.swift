@@ -167,7 +167,7 @@ final class Gallery {
         board.restyle("answer", text: "Yes, I can hear you", background: nil, color: "#ec2342", size: 40, on: screen)
         await photo(path + "-5c-big", 0.5)
         board.close("answer")
-        await photo(path + "-5d-wipe", 0.02)
+        await photo(path + "-5d-fade", 0.1)
         if let i = CommandLine.arguments.firstIndex(of: "--picture"), CommandLine.arguments.count > i + 1, let size = Picture.size(URL(filePath: CommandLine.arguments[i + 1]), within: CGSize(width: 360, height: 320)) {
             board.show(.init(kind: .picture(URL(filePath: CommandLine.arguments[i + 1]), size), at: at(800 - size.width - 16, 16)), id: "picture-1", on: screen)
             await photo(path + "-5f-picture", 0.9)

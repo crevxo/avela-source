@@ -30,6 +30,7 @@ final class Card {
     var over = false
     /// The mouse is on the round button.
     var near = false
+    var pressed = false
     var leaving = false
     @ObservationIgnored let panel = FloatingPanel(size: CGSize(width: 40, height: 40))
     /// The close button, in screen points.
@@ -38,7 +39,8 @@ final class Card {
         self.drawing = drawing
         panel.level = .notes
     }
-    static func wipe(_ width: CGFloat) -> Double { max(0.08, min(0.3, width / 2400)) }
+    /// How long it takes to fade.
+    nonisolated static let fade = 0.2
 }
 
 /// Notes, sketches and arrows. Clicks go through them to the app below, except
@@ -82,10 +84,9 @@ final class Board {
             if case .note = drawing.kind { Sounds.shared.play(.note) }
             cards[id] = card
             order.append(id)
-            let view = NSHostingView(rootView: CardView(card: card) { [weak self] in
-                Sounds.shared.play(.close)
-                self?.close(id)
-            })
+            let view = CardHost(rootView: CardView(card: card))
+            view.card = card
+            view.close = { [weak self] in self?.close(id) }
             view.sizingOptions = []
             card.panel.contentView = view
             card.panel.ignoresMouseEvents = true
@@ -119,11 +120,11 @@ final class Board {
         for name in id.map({ [$0] }) ?? order {
             guard let card = cards.removeValue(forKey: name) else { continue }
             order.removeAll { $0 == name }
-            // Wiped off from the left, at the speed of a hand.
             card.leaving = true
-            let time = Card.wipe(card.panel.frame.width)
+            // Nothing to click any more while it fades.
+            card.panel.ignoresMouseEvents = true
             Task {
-                try? await Task.sleep(for: .seconds(time + 0.05))
+                try? await Task.sleep(for: .seconds(Card.fade + 0.05))
                 card.panel.close()
             }
         }
@@ -131,7 +132,7 @@ final class Board {
 
     private func place(_ card: Card, on screen: NSScreen) {
         let area = screen.visibleFrame
-        let fit = NSHostingController(rootView: CardView(card: card) {}).sizeThatFits(in: CGSize(width: area.width, height: area.height))
+        let fit = NSHostingController(rootView: CardView(card: card)).sizeThatFits(in: CGSize(width: area.width, height: area.height))
         let size = CGSize(width: ceil(fit.width), height: ceil(fit.height))
         let m = Self.margin
         var x = card.drawing.centered ? card.drawing.at.x - size.width / 2 : card.drawing.at.x - m
@@ -177,34 +178,62 @@ final class Board {
     }
 }
 
+/// Takes the click on the round button itself, anywhere on it. SwiftUI only counts what is
+/// drawn, and of glass that is no more than the X.
+private final class CardHost: NSHostingView<CardView> {
+    weak var card: Card?
+    var close: () -> Void = {}
+
+    private func isOnKnob(_ place: CGPoint, within reach: CGFloat) -> Bool {
+        guard let card, let window, !card.leaving else { return false }
+        let at = window.convertPoint(toScreen: place)
+        return hypot(at.x - card.knob.x, at.y - card.knob.y) < reach
+    }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let place = superview?.convert(point, to: nil) ?? point
+        return isOnKnob(place, within: 14) ? self : super.hitTest(point)
+    }
+    override func mouseDown(with event: NSEvent) {
+        guard isOnKnob(event.locationInWindow, within: 14) else { return super.mouseDown(with: event) }
+        card?.pressed = true
+    }
+    override func mouseUp(with event: NSEvent) {
+        guard let card, card.pressed else { return super.mouseUp(with: event) }
+        card.pressed = false
+        // Let go somewhere else, it was a change of mind.
+        if isOnKnob(event.locationInWindow, within: 20) { close() }
+    }
+    override func accessibilityPerformPress() -> Bool { close(); return true }
+}
+
 private struct CardView: View {
     let card: Card
-    let close: () -> Void
 
     var body: some View {
         content
-            .mask {
-                Rectangle().padding(-Board.margin)
-                    .scaleEffect(x: card.leaving ? 0 : 1, anchor: .trailing)
-                    .animation(.linear(duration: Card.wipe(card.panel.frame.width)), value: card.leaving)
-            }
             .overlay(alignment: .topLeading) {
-                Button(action: close) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lightsUp()
-                        .frame(width: 20, height: 20)
-                        .glassEffect(.regular.tint(.black.opacity(0.5)), in: .circle)
-                        .environment(\.colorScheme, .dark)
-                }
-                .buttonStyle(.lit(over: card.near))
-                .accessibilityLabel("Close")
-                .position(knob)
-                .opacity(card.over && !card.leaving ? 1 : 0)
-                .animation(.easeOut(duration: 0.12), value: card.over)
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lightsUp()
+                    .frame(width: 20, height: 20)
+                    .glassEffect(.regular.tint(.black.opacity(0.5)), in: .circle)
+                    .environment(\.colorScheme, .dark)
+                    .environment(\.isLit, card.near || card.pressed)
+                    .scaleEffect(card.pressed ? 1.08 : 1)
+                    .animation(.easeOut(duration: 0.15), value: card.near)
+                    .animation(.easeOut(duration: 0.08), value: card.pressed)
+                    .allowsHitTesting(false)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel("Close")
+                    .position(knob)
+                    .opacity(card.over ? 1 : 0)
+                    .animation(.easeOut(duration: 0.12), value: card.over)
             }
             .padding(Board.margin)
+            .opacity(card.leaving ? 0 : 1)
+            .animation(.easeOut(duration: Card.fade), value: card.leaving)
     }
     private var knob: CGPoint {
         if case .arrow(_, let from, _, _) = card.drawing.kind { from } else { .zero }
