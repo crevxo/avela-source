@@ -9,10 +9,11 @@ struct Presence: View {
     var rate = 60
     /// From 0 to 1: how much it holds still as an even circle.
     var calm = 0.0
+    var tug: Tug?
     static let size: CGFloat = 46
 
     var body: some View {
-        Light(phase: phase, level: level, calm: calm, rate: rate)
+        Light(phase: phase, level: level, calm: calm, rate: rate, tug: tug)
             // Room for the drop to swell and for its soft shadow.
             .frame(width: Self.size * 1.5, height: Self.size * 1.5)
             .padding(-Self.size * 0.25)
@@ -20,11 +21,17 @@ struct Presence: View {
     }
 }
 
+/// How the pointer pulls at the drop. The drop looks at it for every picture.
+final class Tug {
+    var pull = CGSize.zero, held = false
+}
+
 private struct Light: NSViewRepresentable {
     let phase: Agent.Phase
     let level: () -> Double
     let calm: Double
     let rate: Int
+    let tug: Tug?
 
     func makeCoordinator() -> Renderer? { Renderer.make() }
     func makeNSView(context: Context) -> MTKView {
@@ -40,11 +47,36 @@ private struct Light: NSViewRepresentable {
         guard let renderer = context.coordinator else { return }
         renderer.level = level
         renderer.calm = Float(calm)
+        renderer.tug = tug
         renderer.aim(phase)
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         view.isPaused = still
         view.enableSetNeedsDisplay = still
         if still { view.needsDisplay = true }
+    }
+}
+
+/// Follows the pointer closely, and swings back like jelly once it's let go.
+struct Stretch {
+    var at = SIMD2<Float>(0, 0), speed = SIMD2<Float>(0, 0)
+    /// The harder it's pulled, the less it gives. There is less room up and down.
+    static func reach(_ pull: CGSize) -> SIMD2<Float> {
+        let far = hypot(pull.width, pull.height)
+        guard far > 0 else { return .zero }
+        let give = far / (far + 45) / far
+        return SIMD2(Float(pull.width * give), Float(pull.height * give) * 0.6)
+    }
+    mutating func go(to goal: SIMD2<Float>, held: Bool, for time: Float) {
+        let stiff: Float = held ? 900 : 330, damp: Float = held ? 44 : 9.5
+        var left = min(time, 0.1)
+        // Small steps, or a stiff spring would fly apart.
+        while left > 0 {
+            let step = min(left, 0.004)
+            speed += ((goal - at) * stiff - speed * damp) * step
+            at += speed * step
+            left -= step
+        }
+        if !held, goal == .zero, (at * at).sum() < 1e-6, (speed * speed).sum() < 1e-4 { (at, speed) = (.zero, .zero) }
     }
 }
 
@@ -56,7 +88,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         var light: Float = 1
         var swell: Float = 0
         var sway: Float = 1
+        /// How far it's stretched, across and down. 1 is as far as it goes.
+        var pullX: Float = 0, pullY: Float = 0
     }
+    weak var tug: Tug?
+    private var stretch = Stretch()
     let device: MTLDevice
     var level: () -> Double = { 0 }
     var calm: Float = 0
@@ -138,6 +174,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         pace += (goalPace - pace) * ease
         Self.clock = (Self.clock.time + Float(min(now - Self.clock.at, 0.1)) * pace, now)
         values.time = Self.clock.time
+        stretch.go(to: Stretch.reach(tug?.pull ?? .zero), held: tug?.held == true, for: step)
+        (values.pullX, values.pullY) = (stretch.at.x, stretch.at.y)
         Self.latest = values
         guard let pass = view.currentRenderPassDescriptor, let drawable = view.currentDrawable,
               let buffer = queue.makeCommandBuffer(),
@@ -186,7 +224,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private static let shader = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Values { float time, warmth, light, swell, sway; };
+    struct Values { float time, warmth, light, swell, sway, pullX, pullY; };
     struct Point { float4 position [[position]]; float2 uv; };
     vertex Point corners(uint i [[vertex_id]]) {
         float2 p = float2(i & 1, i >> 1);
@@ -196,7 +234,17 @@ final class Renderer: NSObject, MTKViewDelegate {
     static float edge(float2 p, constant Values &v) {
         float a = atan2(p.y, p.x), t = v.time;
         float wobble = 0.030 * sin(2 * a + t * 1.3) + 0.022 * sin(3 * a - t * 1.9) + 0.012 * sin(5 * a + t * 2.6);
-        return length(p) / (1.0 + 0.10 * v.swell + wobble * (0.35 + v.sway + 0.9 * v.swell)) - 1.0;
+        float round = 1.0 + 0.10 * v.swell + wobble * (0.35 + v.sway + 0.9 * v.swell);
+        float2 pull = float2(v.pullX, v.pullY);
+        float far = length(pull);
+        if (far < 0.001) return length(p) / round - 1.0;
+        // A smaller drop is pulled out of the large one, and they melt into each other.
+        // The large one gets thinner for it.
+        float big = length(p + pull * 0.16) - round * (1.0 - 0.17 * min(far, 1.2));
+        float small = length(p - pull * 0.74) - (0.66 - 0.14 * min(far, 1.2));
+        float melt = 0.55, mix_ = saturate(0.5 + 0.5 * (big - small) / melt);
+        float both = mix(big, small, mix_) - melt * mix_ * (1.0 - mix_) * saturate(far * 2.5);
+        return mix(length(p) / round - 1.0, both, saturate(far * 4.0));
     }
     // The logo's wave: low on the left, high in the middle, then level.
     static float wave(float x, constant Values &v) {
@@ -236,7 +284,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         float2 way = p / max(length(p), 1e-4);
         float3 n = normalize(float3(way * r, z + 0.12));
         // What is inside looks bent, more so toward the rim.
-        float2 q = p * (0.80 + 0.20 * z);
+        float2 q = (p - 0.22 * float2(v.pullX, v.pullY)) * (0.80 + 0.20 * z);
 
         float swirl = sin(2.6 * q.x + 1.7 * q.y - t * 1.1 + 1.3 * sin(2.1 * q.y + t * 0.9));
         float2 sun = 0.48 * float2(cos(t * 0.9), sin(t * 0.9 + 0.6));

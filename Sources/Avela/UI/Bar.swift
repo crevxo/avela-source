@@ -6,6 +6,7 @@ struct Bar: View {
     @Bindable var agent: Agent
     @Namespace private var glass
     @State private var over = false
+    @State private var tug = Tug()
 
     private let shade = Color.black.opacity(0.42)
 
@@ -22,8 +23,8 @@ struct Bar: View {
         }
         .overlay(alignment: .top) {
             if drop {
-                Presence(phase: agent.phase, level: { agent.level })
-                    .modifier(Bubble(label: agent.tapLabel, tap: agent.tap, menu: agent.menu))
+                Presence(phase: agent.phase, level: { agent.level }, tug: tug)
+                    .modifier(Bubble(label: agent.tapLabel, tap: agent.tap, menu: agent.menu, tug: tug))
                 .transition(.scale(scale: 0.2, anchor: .bottom).combined(with: .opacity))
             }
         }

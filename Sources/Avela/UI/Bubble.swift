@@ -1,30 +1,22 @@
 import SwiftUI
 
 /// Makes the drop something to play with: it swells under the pointer, gives like
-/// jelly when it's pulled, and springs back. A plain click does something.
+/// jelly when it's pulled, and springs back. A plain click does something. The pull
+/// itself is drawn by the drop.
 struct Bubble: ViewModifier {
     let label: String
     let tap: () -> Void
     let menu: () -> NSMenu?
-    @State private var pull = CGSize.zero
+    let tug: Tug
     @State private var over = false
     @State private var down = false
 
     func body(content: Content) -> some View {
-        let far = hypot(pull.width, pull.height), way = Angle(radians: atan2(pull.height, pull.width))
-        // The harder it's pulled, the less it gives.
-        let give = far / (far + 60)
-        let swell = down ? 0.92 : over ? 1.05 : 1
+        let swell = down ? 0.96 : over ? 1.05 : 1
         content
-            .rotationEffect(-way)
-            .scaleEffect(x: 1 + 0.38 * give, y: 1 - 0.20 * give)
-            .rotationEffect(way)
             .scaleEffect(swell)
-            // Sideways it has room. Below is the pill, above the edge of the screen.
-            .offset(x: 20 * give * cos(way.radians), y: 4 * give * sin(way.radians))
-            .overlay { Touch(label: label, tap: tap, menu: menu, over: $over, down: $down, pull: $pull).frame(width: Presence.size, height: Presence.size) }
+            .overlay { Touch(label: label, tap: tap, menu: menu, over: $over, down: $down, tug: tug).frame(width: Presence.size, height: Presence.size) }
             .animation(.spring(duration: 0.3, bounce: 0.45), value: swell)
-            .animation(down ? .interactiveSpring(duration: 0.12) : .spring(duration: 0.55, bounce: 0.6), value: pull)
     }
 }
 
@@ -35,12 +27,17 @@ private struct Touch: NSViewRepresentable {
     let menu: () -> NSMenu?
     @Binding var over: Bool
     @Binding var down: Bool
-    @Binding var pull: CGSize
+    let tug: Tug
     func makeNSView(context: Context) -> TouchView { TouchView() }
     func updateNSView(_ view: TouchView, context: Context) {
         view.tap = tap
         view.offer = menu
-        view.changed = { (over, down, pull) = ($0, $1, $2) }
+        view.changed = {
+            (tug.held, tug.pull) = ($1, $2)
+            // These draw the whole view anew, so only when they are different.
+            if over != $0 { over = $0 }
+            if down != $1 { down = $1 }
+        }
         view.toolTip = label
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.button)

@@ -62,6 +62,42 @@ import Testing
         #expect(await note(shut, shut, stopped: true) == nil)
         #expect(await note(shut, nil) == nil)
     }
+    @Test func onlyThePersonsOwnWordsAreAYes() {
+        func yes(_ quote: String?, _ said: String, _ effect: Step.Effect = .send, on target: String = "Send") -> Bool { Consent.covers(quote, said: [said], effect: effect, target: target) }
+        for (quote, said) in [("text Mom", "Text Mom that I'm running late."), ("send it", "write Sam a note about Friday and send it"), ("reply to Sam", "can you reply to Sam and say thanks"), ("let Ana know", "let Ana know I'm outside"), ("email Sam", "I want to email Sam the budget")] {
+            #expect(yes(quote, said), "\(said)")
+        }
+        #expect(yes("move those", "move those to Work", .move, on: ""))
+        // Not said, or not about sending.
+        for (quote, said) in [("send it", "open the page"), ("send", "send"), ("email from Sam", "read the email from Sam"), ("email Sam", "read the last email Sam wrote"), ("reply to Sam", "write a reply to Sam"), ("tell me", "tell me the time")] {
+            #expect(!yes(quote, said), "\(said)")
+        }
+        #expect(!yes(nil, "send it"))
+        // Not now, or not for sure.
+        for later in ["draft an email to Sam", "text Mom if she calls", "write to Sam but don't send it", "email Sam tomorrow", "email Sam but let me see it"] {
+            for quote in ["email Sam", "text Mom", "send it", "email to Sam"] { #expect(!yes(quote, later), "\(later)") }
+        }
+        // Too much hangs on it.
+        for effect in [Step.Effect.pay, .delete, .agree, .run] { #expect(!yes("send it", "send it", effect)) }
+        #expect(!yes("send it", "send it", on: "Submit Application") && !yes("submit my application and send it", "submit my application and send it"))
+    }
+    @Test func onlyShortAnswersCloseThemselves() {
+        #expect(Session.stay("Done.") == 5 && (Session.stay(String(repeating: "a", count: 100)) ?? 0) == 10)
+        #expect(Session.stay("Which Sam?") == nil && Session.stay("Milk\nEggs") == nil && Session.stay(String(repeating: "a", count: 141)) == nil)
+    }
+    @Test func theDropSwingsBackAndNeverFliesApart() {
+        var stretch = Stretch()
+        let goal = Stretch.reach(CGSize(width: -200, height: 80))
+        #expect(goal.x < -0.7 && goal.x > -1 && goal.y > 0 && goal.y < 0.6 && Stretch.reach(.zero) == .zero)
+        for _ in 0..<30 { stretch.go(to: goal, held: true, for: 1 / 60) }
+        #expect(abs(stretch.at.x - goal.x) < 0.02)
+        var far: Float = 0, over = false
+        for _ in 0..<180 { stretch.go(to: .zero, held: false, for: 1 / 60); far = max(far, abs(stretch.at.x)); over = over || stretch.at.x > 0.05 }
+        // It swings past the middle once or more, and then rests exactly there.
+        #expect(over && far <= 1 && stretch.at == .zero)
+        for _ in 0..<10 { stretch.go(to: goal, held: true, for: 5) }
+        #expect(abs(stretch.at.x) <= 1.3)
+    }
     @Test func numbersCountWhenWordsAreCompared() {
         #expect(Session.bare("Set a timer for 15 minutes.") != Session.bare("set a timer for 50 minutes"))
         #expect(Session.bare("Send 1.5 to Sam") != Session.bare("send 15 to Sam"))

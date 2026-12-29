@@ -37,6 +37,8 @@ struct Step: Equatable, Sendable {
 
     var action: Action
     var effect = Effect.none
+    /// The person's own words that ask for exactly this.
+    var yes: String?
     var x: Double?, y: Double?
     /// The number of a control from the list, instead of a place.
     var control: Int?

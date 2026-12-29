@@ -52,6 +52,10 @@ enum Steps {
                 agree: accepts terms, installs something or gives access. The person is asked first, except for none.
                 """,
         ] as [String: Any],
+        "yes": [
+            "type": "string",
+            "description": "Only with effect send or move: the person's own words from this request that ask for exactly this step, copied word for word, such as text Mom or send it. Then they aren't asked again. Leave it out when they didn't say it, or when you aren't sure they want it done now.",
+        ],
         "control": [
             "type": "integer", "minimum": 1, "maximum": Scan.most,
             "description": "For click, double_click and right_click: the number of a control from the latest list, instead of x and y.",
@@ -153,6 +157,7 @@ enum Steps {
             }
             // Drawing and waiting change nothing, so nobody should be asked about them.
             step.effect = action.acts ? effect : .none
+            step.yes = try fields.string("yes").map { String($0.prefix(200)) }
         }
         if first, let doing = try fields.string("doing") { step.doing = String(doing.prefix(80)) }
 
@@ -398,7 +403,8 @@ enum Steps {
         Prepare everything that can be undone first. Ask one short question only when the answer matters and can't be seen, \
         such as which of several contacts is meant. Send, pay, delete, move or replace files, run commands, install, give \
         access or agree only when the user asked for it. Set the matching effect on the exact step that does it, also when a \
-        key does it. The person is asked before that step runs, so don't ask as well. Never repeat a step they refused.
+        key does it. Give yes with their exact words when they told you to send or move it, and only for what they named, to whom they named. \
+        Otherwise the person is asked before that step runs, so don't ask as well. Never repeat a step they refused.
 
         The person's chats with Claude Code are files, so use chats, chat and copy for them instead of the screen. Always copy \
         and press cmd+v for a text that has to be the same, such as an essay, and never type it from memory. To write in such a \

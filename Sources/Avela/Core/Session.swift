@@ -51,6 +51,8 @@ final class Session {
     private var menuAt: CGPoint?
     /// The person's last words, until they have been used as a go-ahead.
     private var asked = ""
+    /// What the person said for this request, and how often a yes in it was used.
+    private var spoken: [String] = [], used: [String: Int] = [:]
     /// What was said while it worked. The AI gets to see it and takes in what belongs to
     /// its task. Everything else comes after that, in this order.
     struct Said { let id: Int, words: String; var told = false }
@@ -394,6 +396,7 @@ final class Session {
     }
     private func confirm(_ words: String) {
         saidLately = saidLately.suffix(5) + [words]
+        spoken.append(words)
         asked = words
         early = nil
         // Never the person's own words. The AI finds a short name for it.
@@ -437,6 +440,7 @@ final class Session {
         askedAt = .now
         // A guess isn't what they said yet.
         asked = guessed ? "" : text
+        (spoken, used) = ([], [:])
         acted = false
         early = guessed ? text : nil
         if !guessed { confirm(text) }
@@ -698,6 +702,7 @@ final class Session {
                     // It counts like the request itself, also as a go-ahead.
                     asked = next.remove(at: i).words
                     saidLately = saidLately.suffix(5) + [asked]
+                    spoken.append(asked)
                     if let doing = step.text { agent.mention(doing) }
                     notes.append("\(step.id ?? "") belongs to this task now.")
                 } else { notes.append("There is no \(step.id ?? "") to include any more.") }
@@ -947,6 +952,12 @@ final class Session {
             asked = ""
             return true
         }
+        // They said so in the request itself. “Text Mom and Dad” is a yes to both.
+        if !undoing, Consent.covers(step.yes, said: spoken, effect: effect, target: target) {
+            let yes = Self.bare(step.yes ?? ""), many = yes.split(separator: " ").contains { ["and", "all", "everyone", "both", "them", "each"].contains($0) }
+            used[yes, default: 0] += 1
+            if used[yes, default: 0] <= (many ? 5 : 1) { return true }
+        }
         agent.phase = .paused
         Sounds.shared.play(.ask)
         late = false
@@ -1017,6 +1028,7 @@ final class Session {
         switch step.action {
         case .note where step.id == "answer" && board.cards["answer"] != nil:
             restyled = true
+            fades += 1
             board.restyle("answer", text: step.text ?? "", background: step.background, color: step.color, size: step.size, on: screen)
         case .note:
             // Written as the answer, so the closing words must not replace it.
@@ -1043,6 +1055,7 @@ final class Session {
         // Short ones come at once. A longer one starts early, in a box that is
         // already as wide as it will get, so the words never move.
         if done, text.count < 48 { show(text) } else if text.count >= 48 { show(text, wide: true) }
+        if done, let time = Self.stay(text) { fade(text, after: time) }
     }
     /// Answers and problems are written on the screen, right below the pill.
     private func show(_ text: String, wide: Bool = false) {
@@ -1160,16 +1173,29 @@ final class Session {
     /// box like an answer. The bar and the pill never hold a message.
     func say(_ words: String) {
         show(words)
-        told = words
+        fade(words, after: 6)
+    }
+    /// How long something short stays, so that it can be read. Long ones, lists and
+    /// questions stay until they are closed.
+    nonisolated static func stay(_ words: String) -> Double? {
+        let words = plain(words)
+        guard words.count <= 140, !words.contains("\n"), !words.hasSuffix("?") else { return nil }
+        return max(5, 3 + Double(words.count) * 0.07)
+    }
+    private var fades = 0
+    private func fade(_ words: String, after seconds: Double) {
+        fades += 1
+        let mine = fades
         Task {
-            try? await Task.sleep(for: .seconds(6))
-            // Unless something else has been written since.
-            guard told == words, case .note(words, _, _, _)? = board.cards["answer"]?.drawing.kind else { return }
-            told = nil
-            board.close("answer")
+            try? await Task.sleep(for: .seconds(seconds))
+            // Unless something else has been written since, or it was restyled.
+            while mine == fades, let card = board.cards["answer"], case .note(words, _, _, _) = card.drawing.kind {
+                // Not while they point at it.
+                if !card.over { return board.close("answer") }
+                try? await Task.sleep(for: .seconds(1.5))
+            }
         }
     }
-    private var told: String?
     func close() {
         stop()
         mind.close()
