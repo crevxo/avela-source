@@ -448,15 +448,22 @@ private final class Microphone: @unchecked Sendable {
         // Again and again means that this microphone doesn't get along with it.
         opened = opened.filter { $0.timeIntervalSinceNow > -10 } + [.now]
         if opened.count > 4 { Self.plain.withLock { $0 = true } }
-        if Echo.needed, !Self.plain.withLock({ $0 }), (try? open(clean: true)) != nil { return watch() }
+        if Echo.needed, !Self.plain.withLock({ $0 }) {
+            do {
+                try open(clean: true)
+                return watch()
+            } catch { Self.log.notice("Can't leave out the Mac's sound: \(error.localizedDescription, privacy: .public)") }
+        }
         try open(clean: false)
     }
+    private static let log = Logger(subsystem: "com.avela.app", category: "microphone")
     /// Even a quiet room makes some sound. Exact silence means that nothing gets through.
     private func watch() {
         let mine = engine
         queue.asyncAfter(deadline: .now() + 3) { [weak self] in
             guard let self, wanted, engine === mine, !lock.withLock({ self.alive }) else { return }
             Self.plain.withLock { $0 = true }
+            Self.log.notice("Nothing came through, so the Mac's sound isn't left out any more")
             do { try open(clean: false) } catch { reopen(engine) }
         }
     }
@@ -522,7 +529,19 @@ private final class Microphone: @unchecked Sendable {
         engine = nil
     }
 
-    private func take(_ buffer: AVAudioPCMBuffer) {
+    /// The voice is on the first channel. The older speech recognition can't be sure to
+    /// find it among several.
+    private static func voice(_ buffer: AVAudioPCMBuffer) -> AVAudioPCMBuffer {
+        guard buffer.format.channelCount > 1, let from = buffer.floatChannelData?[0], !buffer.format.isInterleaved,
+              let format = AVAudioFormat(standardFormatWithSampleRate: buffer.format.sampleRate, channels: 1),
+              let one = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: max(1, buffer.frameLength)), let to = one.floatChannelData?[0]
+        else { return buffer }
+        to.update(from: from, count: Int(buffer.frameLength))
+        one.frameLength = buffer.frameLength
+        return one
+    }
+    private func take(_ whole: AVAudioPCMBuffer) {
+        let buffer = Self.voice(whole)
         var loud: [Double] = []
         if let samples = buffer.floatChannelData?[0] {
             let size = max(1, Int(buffer.format.sampleRate * Self.slice))
