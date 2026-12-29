@@ -76,7 +76,7 @@ struct UpdaterTests {
     private static let installed = URL(filePath: "/Applications/Avela.app")
     @Test(.enabled(if: FileManager.default.fileExists(atPath: zip.path) && Updater.requirement(of: installed) != nil))
     func aRealReleaseIsTakenAndAChangedOneIsNot() async throws {
-        let info = NSDictionary(contentsOf: Self.installed.appending(path: "Contents/Info.plist"))
+        let info = NSDictionary(contentsOf: Self.zip.deletingLastPathComponent().appending(path: "dmg/Avela.app/Contents/Info.plist"))
         let version = try #require(info?["CFBundleShortVersionString"] as? String)
         let ready = try await Updater.unpack(Self.zip, version: version, like: Self.installed)
         defer { try? FileManager.default.removeItem(at: ready.folder) }
