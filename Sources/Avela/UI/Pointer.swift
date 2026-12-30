@@ -9,6 +9,9 @@ final class Pointer {
     private static let tip = CGPoint(x: 12, y: 10)
     private let panel = FloatingPanel(size: size)
     private let state = State()
+    private var watch: Task<Void, Never>?
+    private var window: Hands.Window?
+    private var spot = CGPoint.zero
     private var rest: Task<Void, Never>?
     /// The middle of the drop, in screen points. The pointer comes out of it.
     var home: () -> CGPoint? = { nil }
@@ -24,11 +27,13 @@ final class Pointer {
     }
 
     /// Glides to a point in global points from the top left.
-    func go(to point: CGPoint) async {
+    func go(to point: CGPoint, in window: Hands.Window? = nil) async {
         rest?.cancel()
+        watch?.cancel()
+        self.window = window
         let top = NSScreen.screens[0].frame.maxY
         let end = CGPoint(x: point.x - Self.tip.x, y: top - point.y - Self.size.height + Self.tip.y)
-        if !state.shown {
+        if window == nil, !panel.isVisible {
             let mouse = home() ?? NSEvent.mouseLocation
             panel.setFrameOrigin(CGPoint(x: mouse.x - Self.tip.x, y: mouse.y - Self.size.height + Self.tip.y))
             panel.orderFrontRegardless()
@@ -36,19 +41,40 @@ final class Pointer {
         }
         let start = panel.frame.origin
         let still = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let time = still ? 0 : Hands.glideTime(hypot(end.x - start.x, end.y - start.y))
+        let time = still || !panel.isVisible ? 0 : Hands.glideTime(hypot(end.x - start.x, end.y - start.y))
         let began = ContinuousClock.now
         while time > 0, !Task.isCancelled {
             let part = began.duration(to: .now) / .seconds(time)
             if part >= 1 { break }
             let eased = 1 - pow(1 - part, 3)
-            panel.setFrameOrigin(CGPoint(x: start.x + (end.x - start.x) * eased, y: start.y + (end.y - start.y) * eased))
+            let x = start.x + (end.x - start.x) * eased
+            let y = start.y + (end.y - start.y) * eased
+            follow(CGPoint(x: x + Self.tip.x, y: top - y - Self.size.height + Self.tip.y))
             try? await Task.sleep(for: .milliseconds(7))
         }
-        if !Task.isCancelled { panel.setFrameOrigin(end) }
+        guard !Task.isCancelled else { return }
+        follow(point)
+        if window != nil {
+            watch = Task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(60))
+                    if !Task.isCancelled { follow(spot) }
+                }
+            }
+        }
     }
     func follow(_ point: CGPoint) {
+        spot = point
+        var point = point
+        if let window {
+            guard let current = window.current else { panel.orderOut(nil); return }
+            point.x += current.frame.minX - window.frame.minX
+            point.y += current.frame.minY - window.frame.minY
+            guard Hands.window(at: point) == current else { panel.orderOut(nil); return }
+        }
+        state.shown = true
         panel.setFrameOrigin(CGPoint(x: point.x - Self.tip.x, y: NSScreen.screens[0].frame.maxY - point.y - Self.size.height + Self.tip.y))
+        if !panel.isVisible { panel.orderFrontRegardless() }
     }
     func press() {
         state.pressed = true
@@ -60,10 +86,11 @@ final class Pointer {
     /// It stays between steps and leaves soon after the work ends.
     func leave(after seconds: Double = 0.7) {
         rest?.cancel()
-        guard state.shown else { return }
+        guard state.shown else { watch?.cancel(); return }
         rest = Task {
             try? await Task.sleep(for: .seconds(seconds))
             guard !Task.isCancelled else { return }
+            watch?.cancel()
             state.shown = false
             try? await Task.sleep(for: .milliseconds(180))
             if !state.shown { panel.orderOut(nil) }

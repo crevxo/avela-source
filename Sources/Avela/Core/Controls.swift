@@ -67,7 +67,13 @@ enum Scan {
 
     /// Apps are read side by side, each for a moment only. A slow one can't hold
     /// up the others. `covered` also reads windows that lie behind others.
-    static func read(_ area: CGRect, time: Double = 0.3, covered: Bool = false) async -> Result {
+    static func read(_ area: CGRect, time: Double = 0.3, covered: Bool = false, only: Hands.Window? = nil) async -> Result {
+        if let only {
+            let windows = [Window(pid: only.owner, layer: 0, frame: area)]
+            var result = walk(only.owner, 0, area, windows, controls: true, covered: true, time, only: only)
+            result.controls = number(result.controls, whole: result.busy.isEmpty)
+            return result
+        }
         guard Hands.allowed else { return Result() }
         let windows = windows(on: area)
         // The app in front can be on another screen. What counts here is on top here.
@@ -91,9 +97,9 @@ enum Scan {
     }
     /// Takes its time over windows that weren't read to the end. What is still
     /// unread after that has to be covered.
-    static func patient(_ area: CGRect) async -> Result {
+    static func patient(_ area: CGRect, only: Hands.Window? = nil) async -> Result {
         let end = ContinuousClock.now + .seconds(2)
-        var result = await read(area, time: 1.2)
+        var result = await read(area, time: 1.2, only: only)
         // Browsers only listen to the louder request. It has side effects on how
         // their windows move, so it's the second choice.
         for pid in result.busy where isWeb(pid) {
@@ -102,7 +108,7 @@ enum Scan {
         // Some apps first have to build what they show to others.
         while !result.unread.isEmpty, ContinuousClock.now < end, !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(150))
-            result = await read(area, time: 1)
+            result = await read(area, time: 1, only: only)
         }
         return result
     }
@@ -198,7 +204,7 @@ enum Scan {
     }
 
     private static func walk(
-        _ pid: pid_t, _ rank: Int, _ area: CGRect, _ windows: [Window], controls wanted: Bool, covered: Bool, _ time: Double
+        _ pid: pid_t, _ rank: Int, _ area: CGRect, _ windows: [Window], controls wanted: Bool, covered: Bool, _ time: Double, only: Hands.Window? = nil
     ) -> Result {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, Float(min(0.25, time)))
@@ -218,15 +224,21 @@ enum Scan {
         var open: [(element: AXUIElement, parts: [CGRect], page: Bool, late: Bool)] = []
         var next: [(item: AXUIElement, room: CGRect, window: Int)] = []
         for window in raw as? [AXUIElement] ?? [] {
-            guard value(window, kAXMinimizedAttribute) as? Bool != true, let frame = frame(window), frame.intersects(area) else { continue }
+            guard only?.matches(window) != false, value(window, kAXMinimizedAttribute) as? Bool != true, let frame = frame(window), frame.intersects(area) else { continue }
             let parts = visible(frame, of: pid, windows, area)
             if parts.isEmpty, !covered { continue }
             next.append((window, frame.intersection(area), open.count))
             open.append((window, parts, false, false))
         }
 
+        if only != nil, open.isEmpty {
+            result.unread = [area]
+            result.busy = [pid]
+        }
         // The field with the keyboard matters most, so it comes first.
-        if let focused = element(app, kAXFocusedUIElementAttribute), string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole {
+        if let focused = element(app, kAXFocusedUIElementAttribute),
+           element(focused, kAXWindowAttribute).flatMap({ only?.matches($0) }) != false,
+           string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole {
             if let frame = frame(focused) {
                 result.secrets.append(Secret(pid: pid, frame: frame, focused: true, window: element(focused, kAXWindowAttribute), rank: rank))
             } else {
@@ -245,6 +257,7 @@ enum Scan {
             let role = values[0] as? String ?? "", frame = Self.frame(values[4], values[5])
             if values[1] as? String == kAXSecureTextFieldSubrole {
                 if let frame { result.secrets.append(Secret(pid: pid, frame: frame, focused: false, window: open[window].element, rank: rank)) }
+                else if only != nil { result.unread = [area] }
                 continue
             }
             // What is scrolled out of sight can't be clicked, and neither can what's in it.

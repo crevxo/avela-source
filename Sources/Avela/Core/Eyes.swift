@@ -17,31 +17,33 @@ actor Eyes {
     /// Windows that stayed unread, and since when.
     private var stuck: (parts: [CGRect], at: ContinuousClock.Instant)?
 
-    func look(at display: CGDirectDisplayID) async throws -> Shot {
+    func look(at display: CGDirectDisplayID, window: Hands.Window? = nil) async throws -> Shot {
         guard Self.allowed else {
             throw Trouble("Avela can't see the screen yet. Allow it in System Settings under Screen & System Audio Recording.")
         }
-        let area = CGDisplayBounds(display)
+        let area = window?.frame ?? CGDisplayBounds(display)
         guard !area.isEmpty else { throw Trouble("That screen isn't connected any more.") }
         // Read before and after the picture, because a page can move in between.
-        async let early = Scan.read(area)
-        var raw = try await take(display, area)
+        async let early = Scan.read(area, only: window)
+        var raw = try await take(display, area, window)
         var scan = await early
         if !scan.unread.isEmpty {
             // Some of them can't be read at all. Waiting for those once is enough.
             if stuck.map({ $0.parts == scan.unread && $0.at.duration(to: .now) < .seconds(30) }) != true {
-                scan = await Scan.patient(area)
+                scan = await Scan.patient(area, only: window)
                 stuck = scan.unread.isEmpty ? nil : (scan.unread, .now)
             }
-            raw = try await take(display, area)
+            raw = try await take(display, area, window)
         }
-        let late = scan.secrets.isEmpty ? Scan.Result() : await Scan.read(area, time: 0.12)
+        let late = window == nil && scan.secrets.isEmpty ? Scan.Result()
+            : await Scan.read(area, time: window == nil ? 0.12 : 1.2, only: window)
+        if let window, window.current != window { throw Trouble("The task window moved or closed.") }
         guard scan.hidden.isEmpty, late.hidden.isEmpty else {
             throw Trouble("A password field is in use, so Avela isn't looking at the screen. Leave the field and try again.")
         }
         // Drawing the black boxes must not fail quietly.
         // What couldn't be read may have a password in it, so it is covered too.
-        guard let image = Self.cover(raw, (scan.secrets + late.secrets).map(\.frame) + scan.unread, area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
+        guard let image = Self.cover(raw, (scan.secrets + late.secrets).map(\.frame) + scan.unread + (window == nil ? [] : late.unread), area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
             throw Trouble("The picture of the screen didn't work. Try again.")
         }
         // Compare with the picture that set the look, so slow changes still add up.
@@ -50,23 +52,23 @@ actor Eyes {
         return Shot(jpeg: jpeg, area: area, display: display, look: same.hash, controls: scan.controls)
     }
     /// Only whether the screen looks as before. This picture never leaves here.
-    func glance(at display: CGDirectDisplayID) async throws -> Int {
-        let area = CGDisplayBounds(display)
-        guard Self.allowed, !area.isEmpty, let look = Look(try await take(display, area)) else {
+    func glance(at display: CGDirectDisplayID, window: Hands.Window? = nil) async throws -> Int {
+        let area = window?.frame ?? CGDisplayBounds(display)
+        guard Self.allowed, !area.isEmpty, let look = Look(try await take(display, area, window)) else {
             throw Trouble("The picture of the screen didn't work. Try again.")
         }
         let same = looks[display].flatMap { $0.matches(look) ? $0 : nil } ?? look
         looks[display] = same
         return same.hash
     }
-    private func take(_ display: CGDirectDisplayID, _ area: CGRect) async throws -> CGImage {
+    private func take(_ display: CGDirectDisplayID, _ area: CGRect, _ window: Hands.Window?) async throws -> CGImage {
         do {
-            return try await capture(display, area)
+            return try await capture(display, area, window)
         } catch {
             // The list of screens may have been out of date. A second try gets a new one.
             try Task.checkCancellation()
             content = nil
-            return try await capture(display, area)
+            return try await capture(display, area, window)
         }
     }
     /// Paints over parts of a picture, given in global points from the top left.
@@ -89,11 +91,19 @@ actor Eyes {
         return context.makeImage()
     }
 
-    private func capture(_ display: CGDirectDisplayID, _ area: CGRect) async throws -> CGImage {
-        let (screen, own) = try await find(display, area)
-        // Leaving out the app instead of its windows also covers windows that open later.
-        let filter = SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: [])
+    private func capture(_ display: CGDirectDisplayID, _ area: CGRect, _ window: Hands.Window?) async throws -> CGImage {
         let setup = SCStreamConfiguration()
+        let filter: SCContentFilter
+        if let window {
+            let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            guard let item = list.windows.first(where: { $0.windowID == window.id && $0.owningApplication?.processID == window.owner }),
+                  item.frame == area else { throw Trouble("The task window moved or closed.") }
+            filter = SCContentFilter(desktopIndependentWindow: item)
+            setup.ignoreShadowsSingleWindow = true
+        } else {
+            let (screen, own) = try await find(display, area)
+            filter = SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: [])
+        }
         let size = Self.size(for: area.size, scale: Double(filter.pointPixelScale))
         setup.width = Int(size.width)
         setup.height = Int(size.height)

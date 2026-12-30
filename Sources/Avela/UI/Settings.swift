@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 
 /// Everything that can be set, in one window.
@@ -35,6 +36,7 @@ struct Settings: View {
     @State private var models: [(id: String, name: String)] = []
     @State private var model = ""
     @State private var fast = true
+    @AppStorage("background") private var background = true
     @State private var speed = Hands.Speed.chosen
     @State private var rest = Session.Rest.chosen
     @State private var live = ""
@@ -58,13 +60,7 @@ struct Settings: View {
         (_newer, _money) = (State(initialValue: desk.newer()), State(initialValue: Self.spent))
     }
     var body: some View {
-        ViewThatFits(in: .vertical) {
-            rows.windowMargins()
-            ScrollView { rows.windowMargins() }
-        }
-        .frame(width: windowWidth)
-        .frame(maxHeight: (NSScreen.main?.visibleFrame.height ?? 800) - 16)
-        .fixedSize(horizontal: false, vertical: true)
+        rows.windowMargins(flexible: true)
         .onAppear {
             (fast, login, menuBar, updates) = (desk.fast, desk.login, desk.menuBar, desk.updates)
             refresh()
@@ -72,13 +68,13 @@ struct Settings: View {
         .onReceive(look) { _ in refresh() }
     }
     var rows: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        SettingsRows(limit: min(776, (NSScreen.main?.visibleFrame.height ?? 800) - 16) - 64) {
             HStack {
                 Text("Settings").font(.system(size: 24, weight: .bold))
                 Text("v\(Updater.version) · Build \(Updater.build)").foregroundStyle(.secondary)
                 Spacer()
                 Button("Done", action: desk.done).buttonStyle(.bordered).keyboardShortcut("w", modifiers: .command)
-            }.padding(.bottom, 12)
+            }
             row("AI", maker == .chatGPT ? maker.takes : nil) {
                 Picker("AI", selection: Binding { maker } set: { desk.pickMaker($0); refresh() }) {
                     ForEach(Maker.allCases, id: \.self) { Text($0 == .chatGPT ? "\($0.name) (Recommended)" : $0.name).tag($0) }
@@ -113,6 +109,9 @@ struct Settings: View {
                     Toggle("Start before I finish", isOn: Binding { early } set: { early = $0; ClaudeCode.startsEarly = $0 })
                 }
             }
+            row("Work in the background", "Avela leaves your screen to you") {
+                Toggle("Work in the background", isOn: $background)
+            }
             row("Mouse speed") {
                 Picker("Mouse speed", selection: Binding { speed } set: { speed = $0; Hands.Speed.chosen = $0 }) {
                     ForEach(Hands.Speed.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -124,7 +123,7 @@ struct Settings: View {
                     ForEach(Session.Rest.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
             }
-            Divider().padding(.vertical, 8)
+            Divider().frame(maxWidth: .infinity)
             row("Live", live.isEmpty ? "Reacts while you’re still talking" : money) {
                 if !live.isEmpty { Button("Key and limit…", action: desk.editLive).buttonStyle(.bordered) }
                 Picker("Live", selection: Binding { live } set: { live = $0; desk.setLive($0) }) {
@@ -133,7 +132,7 @@ struct Settings: View {
                     Text("On, cheaper").tag(Live.Model.mini.rawValue)
                 }
             }
-            Divider().padding(.vertical, 8)
+            Divider().frame(maxWidth: .infinity)
             row("Sounds") { Toggle("Sounds", isOn: Binding { sounds } set: { sounds = $0; Sounds.shared.on = $0 }) }
             row("Open at login") { Toggle("Open at login", isOn: Binding { login } set: { login = desk.setLogin($0) }) }
             row("Show in menu bar") { Toggle("Show in menu bar", isOn: Binding { menuBar } set: { menuBar = $0; desk.setMenuBar($0) }) }
@@ -147,8 +146,6 @@ struct Settings: View {
             row("Memory", Memory.shared.facts.isEmpty ? "Nothing yet" : Memory.shared.facts.count == 1 ? "1 thing" : "\(Memory.shared.facts.count) things") { Button("Show…", action: desk.memory).buttonStyle(.bordered) }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
         }
-        // The last row is taller than what is in it.
-        .padding(.bottom, -7)
         .labelsHidden()
         .toggleStyle(SwitchToggleStyle(tint: Mark.hue))
         .font(.system(size: 13))
@@ -169,15 +166,15 @@ struct Settings: View {
         all.filter { $0.id == maker.recommended } + all.filter { $0.id != maker.recommended }
     }
     private func row(_ title: String, _ detail: String? = nil, @ViewBuilder _ control: () -> some View) -> some View {
-        HStack {
+        HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).fontWeight(.medium)
                 if let detail { Text(detail).font(.callout).foregroundStyle(.white.opacity(0.75)).fixedSize() }
             }
             Spacer(minLength: 20)
-            control().fixedSize()
+            HStack { control() }.fixedSize()
         }
-        .frame(minHeight: 38)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     /// The name the AI opens them by. Plain “Settings” is the Mac's.
@@ -204,7 +201,42 @@ let windowWidth: CGFloat = 456
 extension View {
     /// All windows have the same width, and the same margin on every side. They are
     /// as tall as what is in them.
-    func windowMargins() -> some View { padding(32).frame(width: windowWidth).fixedSize() }
+    func windowMargins(flexible: Bool = false) -> some View {
+        padding(32).frame(width: flexible ? nil : windowWidth).fixedSize()
+    }
+}
+
+/// Measure the actual controls, including the longest picker item.
+struct SettingsRows: Layout {
+    let limit: CGFloat
+    static var layoutProperties: LayoutProperties {
+        var properties = LayoutProperties()
+        properties.stackOrientation = .vertical
+        return properties
+    }
+
+    static func gap(height: CGFloat, count: Int, limit: CGFloat) -> CGFloat {
+        min(12, max(0, (limit - height) / CGFloat(max(1, count - 1))))
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        let height = sizes.reduce(0) { $0 + $1.height }
+        let gap = Self.gap(height: height, count: sizes.count, limit: limit)
+        return CGSize(width: max(windowWidth - 64, sizes.map(\.width).max() ?? 0),
+                      height: height + gap * CGFloat(max(0, sizes.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let heights = subviews.map { $0.sizeThatFits(.unspecified).height }
+        let gap = Self.gap(height: heights.reduce(0, +), count: heights.count, limit: limit)
+        var y = bounds.minY
+        for (row, height) in zip(subviews, heights) {
+            row.place(at: CGPoint(x: bounds.minX, y: y), anchor: .topLeading,
+                      proposal: ProposedViewSize(width: bounds.width, height: height))
+            y += height + gap
+        }
+    }
 }
 
 private struct FallbackPicker: View {
@@ -225,7 +257,6 @@ private struct FallbackPicker: View {
                 }
                 ForEach(models, id: \.id) { Text($0.name).tag($0.id) }
             }
-            .frame(width: problem == nil ? 219 : 164)
             .disabled(models.isEmpty && choice.isEmpty)
         }
         .task(id: attempt) {

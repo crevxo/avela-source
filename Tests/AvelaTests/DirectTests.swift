@@ -1,3 +1,4 @@
+import Foundation
 import CoreGraphics
 import Testing
 @testable import Avela
@@ -37,5 +38,36 @@ struct DirectTests {
         #expect(!last.failed(on: route(-200), turn: 1, seen: nil))
         #expect(!route(-200, .scroll, distance: 120).repeats(route(-200, .scroll, distance: -120)))
         #expect(!route(-200, .drag, end: .zero).repeats(route(-200, .drag, end: CGPoint(x: 40, y: 0))))
+    }
+}
+
+struct BackgroundTests {
+    private func field(_ text: String, _ selection: NSRange? = nil) -> Hands.Reading {
+        .init(value: text, length: text.utf16.count, selection: selection)
+    }
+
+    @Test func checkBeforeConfirming() {
+        let before = field("one", NSRange(location: 0, length: 3))
+        #expect(before.delivery("two", after: field("two")) == .arrived)
+        #expect(before.delivery("two", after: before) == .missing)
+        #expect(before.delivery("one", after: before) == .unknown)
+        #expect(before.delivery("two", after: field("tw")) == .unknown)
+        #expect(before.delivery("two", after: nil) == .unknown)
+        #expect(before.delivery("two", after: field("one")) == .unknown)
+    }
+
+    @Test func lengthsAlone() {
+        let empty = Hands.Reading(value: nil, length: 0, selection: nil)
+        let two = Hands.Reading(value: nil, length: 2, selection: nil)
+        #expect(empty.delivery("𝄞", after: two) == .arrived)
+        #expect(empty.delivery("abc", after: empty) == .missing)
+        #expect(empty.delivery("abc", after: two) == .unknown)
+        #expect(two.delivery("ab", after: two) == .unknown)
+        #expect(two.delivery("ab", after: field("cd")) == .unknown)
+    }
+
+    @Test func settingsTightenEvenly() {
+        #expect(SettingsRows.gap(height: 400, count: 12, limit: 700) == 12)
+        #expect(SettingsRows.gap(height: 610, count: 19, limit: 700) == 5)
     }
 }

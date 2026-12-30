@@ -31,6 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         agent.menu = { [weak self] in self?.dropMenu() }
         session.currentScreen = { [weak self] in self?.bar.screen }
         session.stepAside = { [weak self] in self?.bar.yields = $0 }
+        session.previousApp = { [weak self] in self?.bar.before?.processIdentifier }
         session.letGo = { [weak self] in self?.bar.letGo() }
         session.pointer.home = { [weak self] in self?.bar.drop }
         session.showSettings = { [weak self] in self?.showSettings() }

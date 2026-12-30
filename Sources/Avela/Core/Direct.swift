@@ -53,7 +53,7 @@ struct Direct: Equatable, Sendable {
         event.postToPid(window.owner)
     }
 
-    func send(pointer: Pointer?, check: () throws -> Void, onTarget: () -> Bool) async throws {
+    func send(pointer: Pointer?, covered: Bool = false, check: () throws -> Void, onTarget: () -> Bool) async throws {
         var number = 0, began = false
         func event(_ type: NSEvent.EventType, at p: CGPoint, count: Int = 0) throws -> CGEvent {
             let local = Self.local(p, in: window.frame, flipped: true)
@@ -69,7 +69,7 @@ struct Direct: Equatable, Sendable {
             do {
                 try check()
                 if beforeDown {
-                    guard onTarget(), Hands.window(at: point) == window else { throw Hands.Shared("The target changed.") }
+                    guard onTarget(), covered || Hands.window(at: point) == window else { throw Hands.Shared("The target changed.") }
                     try check()
                 }
             } catch is Hands.Shared where began { throw Hands.Shared("The step ran partway. Check the result.", began: true) }
@@ -106,7 +106,7 @@ struct Direct: Equatable, Sendable {
                     post(try event(.leftMouseDragged, at: p), at: p)
                 }
                 try await next()
-                guard Hands.window(at: end) == window else { throw Hands.Shared("The drop target changed.", began: true) }
+                guard covered || Hands.window(at: end) == window else { throw Hands.Shared("The drop target changed.", began: true) }
                 try check()
                 post(try event(.leftMouseUp, at: end, count: 1), at: end)
             } catch {

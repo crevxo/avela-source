@@ -374,7 +374,7 @@ final class BarWindow {
         return CGRect(x: home.x + panel.frame.width / 2 - width / 2, y: home.y + panel.frame.height - Bar.top - Bar.height, width: width, height: Bar.height)
     }
     /// The app that was in front before ours, which gets the keyboard back.
-    private var before: NSRunningApplication?
+    private(set) var before: NSRunningApplication?
 
     /// The middle of the drop, or nil while it is in the Dock.
     var drop: CGPoint? {

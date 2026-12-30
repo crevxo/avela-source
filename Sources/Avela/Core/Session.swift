@@ -29,7 +29,29 @@ final class Session {
         warm()
     }
     let live = Live(instructions: Steps.instructions, tool: Steps.schema, key: LiveKey.live.read)
-    private let eyes = Eyes(), hands = Hands(), ears = Ears()
+    private let eyes = Eyes(), ears = Ears()
+    private var hands = Hands()
+    var previousApp: () -> pid_t? = { nil }
+    private func begin(at point: CGPoint? = nil) {
+        let background = UserDefaults.standard.object(forKey: "background") as? Bool ?? true
+        var window: Hands.Window?
+        if background {
+            if let point {
+                window = Hands.window(at: point)?.current
+            } else if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier {
+                window = Hands.Window.active(pid == getpid() ? previousApp() ?? pid : pid)
+            }
+        }
+        if background || hands.background {
+            hands = Hands(takeover: takeover, background: background, window: window)
+        }
+        clicked = nil
+        needsPicture = false
+        lastPointer = nil
+        lastShortcut = nil
+    }
+    private var touched: Bool { !hands.separate && takeover.mouse.acts != input }
+    private var appName: String { hands.window?.name ?? Self.front }
     private var takeover: Takeover { hands.takeover }
     private var task: Task<Void, Never>?
     private var turn = 0
@@ -39,7 +61,10 @@ final class Session {
     private var acted = false
     /// The last picture the AI got.
     private var seen: Int?
+    /// A failed capture mustn't let a later call confirm unverified typing.
+    private var needsPicture = false
     private var lastPointer: Direct.Attempt?
+    private var lastShortcut: (window: Hands.Window, text: String, look: Int)?
     private var picture: Picture?
     /// The list the AI chooses from by number.
     private var controls: [Control] = []
@@ -388,10 +413,11 @@ final class Session {
     private func pump() {
         guard pumping == nil, Self.ready else { return }
         letGo()
+        begin()
         let hands = hands, area = (currentScreen() ?? screen).area
-        let mine = turn, since = takeover.mouse.acts, app = Self.front
+        let mine = turn, since = takeover.mouse.acts, app = appName
         pumping = Task {
-            let focus = await Task.detached { Hands.destination() }.value
+            let focus = await Task.detached { Hands.destination(in: hands.window) }.value
             guard mine == turn, !Task.isCancelled else { queue = []; pumping = nil; return }
             // “Undo that” can't mean what was before those any more.
             trail.forget()
@@ -400,7 +426,7 @@ final class Session {
                 lately = (step, .now)
                 do {
                     let waited = try await waitForPerson(mine, pointer: false)
-                    if waited || Self.front != app { throw Hands.Shared("The screen may have changed.") }
+                    if waited || appName != app { throw Hands.Shared("The screen may have changed.") }
                     _ = try await Task.detached {
                         try await hands.perform(step, on: area, focus: focus, since: since, stop: { Current.turn != mine })
                     }.value
@@ -473,6 +499,7 @@ final class Session {
         if !guessed { confirm(text) }
         screen = currentScreen() ?? screen
         letGo()
+        if resume.isEmpty && !begun { begin() }
         takeover.start()
         task = Task {
             do {
@@ -599,17 +626,22 @@ final class Session {
             step.y = (frame.maxY - mouse.y) / frame.height * 1000
         }
         letGo()
+        begin(at: quick ? step.point(in: screen.area) : nil)
+        if quick, let frame = hands.window?.frame, let point = step.point(in: screen.area) {
+            step.x = (point.x - frame.minX) / frame.width * 1000
+            step.y = (point.y - frame.minY) / frame.height * 1000
+        }
         agent.name(Self.name(of: said))
         agent.phase = .acting
         takeover.start()
         let ready = step
         input = takeover.mouse.acts
-        let app = Self.front
+        let app = appName, hands = hands
         task = Task {
             do {
-                let target = await Task.detached { Hands.destination() }.value
+                let target = await Task.detached { Hands.destination(in: hands.window) }.value
                 try check(mine)
-                guard app == Self.front else {
+                guard app == appName else {
                     return ask(words, plain: true, resume: "\n(Return to \(app) before acting.)")
                 }
                 focus = target
@@ -675,7 +707,7 @@ final class Session {
     private func note(_ step: Step, for job: Int) {
         guard !undoing, step.action.acts else { return }
         let target = step.control.flatMap { number in controls.first { $0.id == number }?.name } ?? ""
-        trail.add(step, in: NSWorkspace.shared.frontmostApplication?.localizedName ?? "", on: target, for: job)
+        trail.add(step, in: (hands.window?.app ?? NSWorkspace.shared.frontmostApplication)?.localizedName ?? "", on: target, for: job)
     }
     private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
@@ -686,6 +718,11 @@ final class Session {
             throw CancellationError()
         }
         if let progress = steps.first?.progress, !progress.isEmpty { recent.progress = progress }
+        if needsPicture {
+            var shot = try await settled(mine)
+            shot.retry = .resume
+            return ("Nothing else ran. Verify the previous edit in this picture before continuing.", shot)
+        }
         let result = try await perform(steps, mine)
         try check(mine)
         var notes = result.notes
@@ -694,7 +731,8 @@ final class Session {
         if result.changed, steps.last?.action != .screen { await face() }
         var shot = result.changed || steps.last?.action == .move ? try await settled(mine) : nil
         shot?.retry = result.retry
-        if result.retry == .none, let spot = menuAt, await Task.detached(operation: { Hands.menu(at: spot) }).value?.open == false {
+        let hands = hands
+        if result.retry == .none, let spot = menuAt, await Task.detached(operation: { Hands.menu(at: spot, in: hands.window) }).value?.open == false {
             notes.append("It has closed again since then, probably because the person used the keyboard or mouse. Click it once more.")
         }
         try check(mine)
@@ -718,14 +756,15 @@ final class Session {
             calls = 0
             throw Checkpoint(result: String(note.prefix(2000)) + news())
         }
-        return (note + (shot.map { Control.list($0.controls, on: $0.area) } ?? ""), shot)
+        let context = shot != nil && hands.window != nil ? "\n(Task window: \(appName).)" : ""
+        return (note + context + (shot.map { Control.list($0.controls, on: $0.area) } ?? ""), shot)
     }
     /// Keep the task alive for as long as they need the Mac.
     private func waitForPerson(_ mine: Int, pointer: Bool) async throws -> Bool {
         let start = ContinuousClock.now
         var waited = false
         defer { if mine == turn { agent.waiting = false } }
-        while hands.busy(pointer: pointer) {
+        while !hands.separate, hands.busy(pointer: pointer) {
             try check(mine)
             waited = true
             if !agent.waiting, start.duration(to: .now) >= .seconds(1) { agent.waiting = true }
@@ -740,7 +779,9 @@ final class Session {
         // One that is too long doesn't replace a good one.
         if let doing = steps.first?.doing, doing.count <= Agent.longest { agent.name(doing) }
         agent.phase = .acting
-        let displayArea = screen.area
+        let hands = hands
+        let original = hands.window
+        let displayArea = original?.frame ?? screen.area
         var notes: [String] = [], changed = false
         for (index, var step) in steps.enumerated() {
             try check(mine)
@@ -803,19 +844,34 @@ final class Session {
                 let all = NSScreen.screens
                 if all.count < 2 { notes.append("There is only one screen.") } else {
                     screen = all[((all.firstIndex(of: screen) ?? 0) + 1) % all.count]
+                    if hands.background {
+                        hands.window = Hands.Window.list().first { screen.area.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+                    }
                     changed = true
                 }
                 break
             }
             let area: CGRect
             if step.action == .scroll, step.x == nil {
-                guard let frame = await Task.detached(operation: { Windows.inUse() }).value else {
+                guard let frame = await Task.detached(operation: { hands.window?.frame ?? Windows.inUse() }).value else {
                     throw Trouble("There is no focused window to scroll.")
                 }
                 area = frame
                 (step.x, step.y) = (500, 500)
             } else { area = displayArea }
             if step.action == .password {
+                var prior: NSRunningApplication?
+                defer {
+                    if let prior, hands.window?.inFront == true { prior.activate() }
+                }
+                if let window = hands.window {
+                    while hands.busy(pointer: true) { try await Task.sleep(for: .milliseconds(30)); try check(mine) }
+                    if hands.separate { prior = NSWorkspace.shared.frontmostApplication }
+                    try check(mine)
+                    try window.raise()
+                    try await Task.sleep(for: .milliseconds(100))
+                    guard window.inFront else { throw Trouble("Bring the sign-in window to the front.") }
+                }
                 notes.append(await signIn(area, mine) ? "The user is done signing in. Look at the picture to see whether it worked." : "No password field is open any more, or the user didn't sign in. Look at the picture.")
                 try check(mine)
                 changed = true
@@ -824,13 +880,14 @@ final class Session {
             let keys = step.action == .type || step.action == .press
             var needsPointer = !pointing && !keys && !quick
             var stale: Bool {
-                if takeover.mouse.acts != input { return true }
+                if hands.separate || (hands.background && [.open, .openChat].contains(step.action)) { return false }
+                if touched { return true }
                 return self.hands.busy(pointer: needsPointer)
             }
             func retry(_ reason: String, began: Bool = false) async throws -> Result {
                 let waited = try await waitForPerson(mine, pointer: needsPointer)
                 // A field an app never exposes mustn't buy endless free pictures.
-                let activity = waited || takeover.mouse.acts != input
+                let activity = waited || touched
                 if !activity && !began && index == 0 { refused += 1 }
                 let free = index == 0 && !began && (activity || refused <= 2)
                 let progress = index == 0 ? "" : "Steps 1 through \(index) ran. "
@@ -848,8 +905,9 @@ final class Session {
                 } catch let shared as Hands.Shared { return try await retry(shared.localizedDescription) }
                 recent.ran(step)
                 note(step, for: errand)
-                notes.append("The Claude app is in front. Look whether the right chat is open.")
+                notes.append("Opened the Claude app. Look whether the right chat is open.")
                 changed = true
+                if hands.background { break }
                 continue
             }
             // A click was chosen on a picture from before that change.
@@ -868,11 +926,11 @@ final class Session {
                 notes.append("The screen changed, so the click and what came after it were not done. Look at the new picture and choose again.")
                 break
             }
-            let hands = hands, step = step
+            let step = step
             // Our own preceding click or shortcut can have moved the focus.
             if keys, let previous = steps[..<index].last(where: { $0.action.acts }) {
                 if [.click, .doubleClick].contains(previous.action), let route = lastPointer?.route {
-                    let target = await Task.detached { Hands.destination() }.value
+                    let target = await Task.detached { Hands.destination(in: hands.window) }.value
                     try check(mine)
                     guard target.pid == route.window.owner,
                           await Task.detached(operation: { target.contains(route.point) }).value else {
@@ -900,13 +958,17 @@ final class Session {
                 if let last = lastPointer, last.turn == mine, route.repeats(last.route) {
                     let sameItem = step.item.isEmpty || last.item.isEmpty || last.item == step.item
                     if sameItem, !real, route.action != .move, last.failed(on: route, turn: mine, seen: seen) {
-                        real = (try? await eyes.glance(at: screen.display)) == last.look
+                        real = (try? await eyes.glance(at: screen.display, window: hands.window)) == last.look
                     }
                     if real || route.menu || last.effect != .none {
                         effect = Hands.stronger(effect, last.effect)
                         fresh = effect != .none && sameItem
                     }
                 }
+            }
+            if step.action == .press, let lastShortcut, hands.separate, lastShortcut.window == hands.window,
+               lastShortcut.text == step.text, lastShortcut.look == seen, effect == .none {
+                real = (try? await eyes.glance(at: screen.display, window: hands.window)) == seen
             }
             if pointing { needsPointer = real || aim.route == nil }
             if step.action == .scroll, steps[index].x == nil,
@@ -940,15 +1002,15 @@ final class Session {
                     try await Task.sleep(for: .milliseconds(15))
                 }
                 // They see what it is about before they are asked.
-                if let point = step.point(in: area) { await pointer.go(to: point) }
+                if let point = step.point(in: area) { await pointer.go(to: point, in: hands.window) }
                 let before = await scene(step, area)
                 try check(mine)
                 if stale {
                     return try await retry("The screen may have changed.")
                 }
-                guard await allowed(step, effect, area, app: aim.route?.app ?? Self.front, document: before.document, fresh: fresh) else {
+                guard await allowed(step, effect, area, app: aim.route?.app ?? appName, document: before.document, fresh: fresh) else {
                     try check(mine)
-                    if late, takeover.mouse.acts != input { return try await retry("No approval was given.") }
+                    if late, touched { return try await retry("No approval was given.") }
                     notes.append(late
                         ? "Nobody answered in time, so that step and the rest were not done. Don't try it again now. Say that it's ready and still needs their yes."
                         : "The person said no to that step. It and the rest were not done.")
@@ -962,13 +1024,13 @@ final class Session {
                 let looksOff = (now.target.isEmpty || effect == .pay) && (now.look == nil || now.look != before.look)
                 let same = await Task.detached { hands.danger(step, on: area) == aim }.value
                 try check(mine)
-                if takeover.mouse.acts != input || !same || now.document != before.document || now.target != before.target || looksOff {
+                if touched || !same || now.document != before.document || now.target != before.target || looksOff {
                     approvals = prior
                     return try await retry("The target changed. Get fresh approval if needed.")
                 }
             }
             if let point = step.point(in: area) {
-                await pointer.go(to: point)
+                await pointer.go(to: point, in: hands.window)
                 try check(mine)
                 if step.action != .move { pointer.press() }
             }
@@ -978,12 +1040,16 @@ final class Session {
                 break
             }
             let since = input, target = focus, drawn = pointer
+            let separate = hands.separate
+            let tracksOpen = hands.background && [.click, .doubleClick, .press].contains(step.action)
+            let existing = tracksOpen ? Set(Hands.Window.list().map(\.id)) : []
             stepAside(true)
             // Another step may use the menu, and then it's no surprise that it closes.
             menuAt = nil
             // Stop can archive the request while the event is in flight.
             recent.pending = "Possibly partial: \(step.action.rawValue) \(effect.rawValue) \(step.item.prefix(80)). Verify before repeating."
             defer { if mine == turn { recent.pending = "" } }
+            if step.action == .type, hands.background { needsPicture = true }
             let work = Task.detached {
                 try await hands.perform(step, on: area, sure: effect != .none, quick: quick, focus: target,
                                         since: since, aim: aim, real: useMouse, drawn: drawn, stop: { Current.turn != mine })
@@ -1006,12 +1072,27 @@ final class Session {
             }
             // Done, so “undo that” has to know of it, also when they have gone on by now.
             try check(mine)
+            needsPicture = false
             note(step, for: job)
             lastPointer = nil
+            lastShortcut = nil
+            if step.action == .press, separate, !real, !changed, let window = hands.window, let text = step.text, let seen {
+                lastShortcut = (window, text, seen)
+            }
             if let route = aim.route {
+                if hands.background, [.click, .doubleClick, .rightClick].contains(route.action),
+                   let current = route.window.current { hands.window = current }
                 lastPointer = Direct.Attempt(turn: mine, route: route, effect: effect,
                                              look: changed || real || route.menu || !displayArea.contains(route.point) ? nil : seen, item: step.item)
             }
+            if tracksOpen, let window = hands.window,
+               let opened = await Task.detached(operation: { Hands.Window.active(window.owner) }).value,
+               !existing.contains(opened.id), opened.id != window.id {
+                try check(mine)
+                hands.window = opened
+                lastPointer = nil
+            }
+            try check(mine)
             acted = acted || step.action.acts
             refused = 0
             recent.ran(step, effect: effect)
@@ -1022,7 +1103,11 @@ final class Session {
                 if note.contains(Hands.isOpen) { menuAt = step.point(in: area) }
             }
             changed = changed || step.action != .move
-            if thinks, takeover.mouse.acts != input {
+            if hands.background, [.open, .window].contains(step.action) || hands.window != original {
+                if index + 1 < steps.count { notes.append("Use the new picture for the remaining steps.") }
+                break
+            }
+            if thinks, touched {
                 let done = keys ? "The keys for step \(index + 1) were sent. Check the result before adding anything." : "Step \(index + 1) ran."
                 return try await retry(done, began: true)
             }
@@ -1063,11 +1148,16 @@ final class Session {
     /// The screen after a step: once it has changed and then holds still. Some
     /// steps change nothing anyone can see, so don't wait long for that.
     private func settled(_ mine: Int) async throws -> Shot {
+        try check(mine)
+        if let window = hands.window {
+            guard let current = window.current else { throw Trouble("The task window closed.") }
+            hands.window = current
+        }
         let before = seen
-        var look = try await eyes.glance(at: screen.display)
+        var look = try await eyes.glance(at: screen.display, window: hands.window)
         for round in 0..<9 {
             try await Task.sleep(for: .milliseconds(30))
-            let next = try await eyes.glance(at: screen.display)
+            let next = try await eyes.glance(at: screen.display, window: hands.window)
             let still = next == look
             look = next
             if still, next != before || round >= 2 { break }
@@ -1076,10 +1166,11 @@ final class Session {
     }
     private func capture(_ mine: Int) async throws -> Shot {
         try check(mine)
-        let acts = takeover.mouse.acts
-        let target = await Task.detached { Hands.destination() }.value
-        let shot = try await eyes.look(at: screen.display)
+        let hands = hands, acts = takeover.mouse.acts
+        let target = await Task.detached { Hands.destination(in: hands.window) }.value
+        let shot = try await eyes.look(at: screen.display, window: hands.window)
         try check(mine)
+        needsPicture = false
         input = acts
         focus = target
         seen = shot.look
@@ -1101,7 +1192,7 @@ final class Session {
         var field: Scan.Secret?, seen = false, gone = 0
         let start = ContinuousClock.now
         while mine == turn, !Task.isCancelled, !signedIn, start.duration(to: .now) < .seconds(180) {
-            let scan = await Scan.read(area, covered: true)
+            let scan = await Scan.read(area, covered: true, only: hands.window)
             if field == nil { field = Self.meant(scan.secrets, clicked) }
             let there = field.map { field in
                 scan.secrets.contains { $0.beside(field) } || scan.hidden.contains(field.pid) || scan.busy.contains(field.pid)
@@ -1123,14 +1214,14 @@ final class Session {
     /// Where a control from the list is now. It has to have the same name still.
     private func locate(_ number: Int, _ area: CGRect) async -> Control? {
         guard let wanted = controls.first(where: { $0.id == number }) else { return nil }
-        return wanted.find(in: await Scan.read(area).controls)
+        return wanted.find(in: await Scan.read(area, only: hands.window).controls)
     }
     /// What a step is about to hit, to compare before and after a question.
     private func scene(_ step: Step, _ area: CGRect) async -> (target: String, look: Int?, document: URL?) {
         let hands = hands, point = step.point(in: area), keys = [.press, .type].contains(step.action)
-        let target = await Task.detached { (keys ? Hands.focused() : point.flatMap { hands.target(at: $0) }).map { $0.name.isEmpty ? "" : "\($0.role) \($0.name)" } ?? "" }.value
-        let document = await Task.detached { Hands.document(at: point) }.value
-        return (target, try? await eyes.glance(at: screen.display), document)
+        let target = await Task.detached { (keys ? Hands.focused(in: hands.window) : point.flatMap { hands.target(at: $0) }).map { $0.name.isEmpty ? "" : "\($0.role) \($0.name)" } ?? "" }.value
+        let document = await Task.detached { Hands.document(at: point, in: hands.window) }.value
+        return (target, try? await eyes.glance(at: screen.display, window: hands.window), document)
     }
     private func check(_ mine: Int) throws {
         if mine != turn || Task.isCancelled { throw CancellationError() }
@@ -1141,7 +1232,7 @@ final class Session {
         let hands = hands, point = step.point(in: area)
         let keys = [.press, .type].contains(step.action)
         let target = await Task.detached {
-            if keys { return Hands.focused()?.name ?? "" }
+            if keys { return Hands.focused(in: hands.window)?.name ?? "" }
             return point.flatMap { hands.target(at: $0)?.name } ?? ""
         }.value
         guard mine == turn, !Task.isCancelled else { return false }
@@ -1185,7 +1276,7 @@ final class Session {
         limit?.cancel()
         guard mine == turn else { return false }
         agent.phase = .acting
-        if !answer && !(late && takeover.mouse.acts != input) { approvals.refuse() }
+        if !answer && !(late && touched) { approvals.refuse() }
         if answer, let scoped {
             _ = approvals.allow(scoped, item: step.item, target: target, document: path, yes: true)
         }
@@ -1224,11 +1315,14 @@ final class Session {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         let width = min(400, lines.map { Bar.width(String($0), size) }.max() ?? 100) + 30
         let height = Double(lines.count) * size * 1.4 + 20
-        let area = screen.frame.size
+        let area = hands.window?.frame.size ?? screen.frame.size
         return picture.plain(CGRect(x: x / 1000, y: y / 1000, width: width / area.width, height: height / area.height)).map { "clear" + $0 }
     }
     private func draw(_ step: Step) {
-        let area = screen.frame
+        let area = hands.window.map { window in
+            CGRect(x: window.frame.minX, y: NSScreen.screens[0].frame.maxY - window.frame.maxY,
+                   width: window.frame.width, height: window.frame.height)
+        } ?? screen.frame
         func at(_ x: Double?, _ y: Double?) -> CGPoint {
             CGPoint(x: area.minX + (x ?? 0) / 1000 * area.width, y: area.maxY - (y ?? 0) / 1000 * area.height)
         }
@@ -1300,17 +1394,18 @@ final class Session {
     }
     /// Works on the screen with the window in use, wherever the mouse is.
     private func face() async {
-        let mine = turn
-        guard NSScreen.screens.count > 1, let window = await Task.detached(operation: { Windows.inUse() }).value, mine == turn, !Task.isCancelled else { return }
+        let mine = turn, hands = hands
+        guard NSScreen.screens.count > 1, let window = await Task.detached(operation: { hands.window?.frame ?? Windows.inUse() }).value, mine == turn, !Task.isCancelled else { return }
         func shared(_ screen: NSScreen) -> CGFloat { let part = screen.area.intersection(window); return part.isNull ? 0 : part.width * part.height }
         if let best = NSScreen.screens.max(by: { shared($0) < shared($1) }), shared(best) > 0 { screen = best }
     }
     /// Tells the AI what it doesn't see.
     private func others() -> String {
         let all = NSScreen.screens.filter { $0 != screen }
-        guard !all.isEmpty else { return "" }
+        let context = hands.window.map { "\n(You see only the task window of \($0.name). Use open to work in another app.)" } ?? ""
+        guard !all.isEmpty else { return context }
         let apps = Windows.elsewhere(all.map(\.area))
-        return "\n\n(You see the screen \(screen.localizedName). " + zip(all, apps).map { "The screen \($0.localizedName) shows " + ($1.isEmpty ? "no windows" : $1.prefix(8).joined(separator: ", ")) }.joined(separator: ". ") + ". Not said by the user)"
+        return context + "\n\n(You see the screen \(screen.localizedName). " + zip(all, apps).map { "The screen \($0.localizedName) shows " + ($1.isEmpty ? "no windows" : $1.prefix(8).joined(separator: ", ")) }.joined(separator: ". ") + ". Not said by the user)"
     }
     /// Ends what is running and keeps listening.
     private func halt(keeps: Bool = false) {

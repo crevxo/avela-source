@@ -36,7 +36,7 @@ enum Windows {
 
     /// Moves the window in use, or that of `pid`. Returns a note when there is
     /// something to say.
-    static func arrange(_ place: Place, of pid: pid_t? = nil) async throws -> String? {
+    static func arrange(_ place: Place, of pid: pid_t? = nil, target: Hands.Window? = nil) async throws -> String? {
         guard let owner = pid ?? NSWorkspace.shared.frontmostApplication?.processIdentifier, owner != getpid() else {
             throw Trouble("There's no window in front to move.")
         }
@@ -49,7 +49,7 @@ enum Windows {
         let app = AXUIElementCreateApplication(owner)
         AXUIElementSetMessagingTimeout(app, 0.5)
         guard let window = element(app, kAXFocusedWindowAttribute) ?? element(app, kAXMainWindowAttribute) ?? (value(app, kAXWindowsAttribute) as? [AXUIElement])?.first,
-              let old = frame(window)
+              target?.matches(window) != false, let old = frame(window)
         else { throw Trouble("That app has no window that can be moved.") }
         guard value(window, "AXFullScreen") as? Bool != true else { throw Trouble("That window is in full screen. Leave full screen first.") }
         let area = await area(around: old)
@@ -192,5 +192,57 @@ enum Windows {
               AXValueGetValue(at as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent)
         else { return nil }
         return CGRect(origin: point, size: extent)
+    }
+}
+
+extension Hands.Window {
+    // AX windows can have identical frames.
+    private typealias Number = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
+    private static let number: Number? = {
+        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: Number.self)
+    }()
+    func matches(_ element: AXUIElement) -> Bool {
+        var number: CGWindowID = 0
+        return Self.number?(element, &number) == .success && number == id
+    }
+    var app: NSRunningApplication? { NSRunningApplication(processIdentifier: owner) }
+    var name: String { app?.bundleIdentifier ?? "pid-\(owner)" }
+    var current: Self? { Self.list(.optionIncludingWindow, id).first { $0.owner == owner && $0.id == id } }
+    var inFront: Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == owner && Self.active(owner)?.id == id
+    }
+    static func list(_ options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements],
+                     _ id: CGWindowID = 0) -> [Self] {
+        let list = CGWindowListCopyWindowInfo(options, id) as? [[String: Any]] ?? []
+        return list.compactMap { entry in
+            guard let owner = entry[kCGWindowOwnerPID as String] as? pid_t, owner != getpid(),
+                  let id = entry[kCGWindowNumber as String] as? CGWindowID,
+                  entry[kCGWindowLayer as String] as? Int == 0,
+                  entry[kCGWindowIsOnscreen as String] as? Bool == true,
+                  let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds), !frame.isEmpty else { return nil }
+            return Self(owner: owner, id: id, frame: frame)
+        }
+    }
+    static func active(_ pid: pid_t) -> Self? {
+        guard pid != getpid() else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        let windows = list().filter { $0.owner == pid }
+        if let focused = Hands.element(app, kAXFocusedWindowAttribute) ?? Hands.element(app, kAXMainWindowAttribute) {
+            return windows.first { $0.matches(focused) }
+        }
+        return windows.count == 1 ? windows.first : nil
+    }
+    var ax: AXUIElement? {
+        let app = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(app, 0.25)
+        return (Hands.value(app, kAXWindowsAttribute) as? [AXUIElement])?.first(where: matches)
+    }
+    func raise() throws {
+        guard let window = ax, current == self else { throw Hands.Shared("The window changed.") }
+        AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        AXUIElementSetAttributeValue(AXUIElementCreateApplication(owner), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 }
