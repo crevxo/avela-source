@@ -54,6 +54,7 @@ final class Board {
     private var order: [String] = []
     private var count = 0
     private var monitors: [Any?] = []
+    private var watch: Task<Void, Never>?
     /// Colors somebody asked for on an answer also go for the answers that follow.
     private var style: (background: String?, color: String?)
 
@@ -175,6 +176,13 @@ final class Board {
             let opens = if case .picture = card.drawing.kind { true } else { false }
             let through = !(over && (opens || far < 13))
             if card.panel.ignoresMouseEvents != through { card.panel.ignoresMouseEvents = through }
+        }
+        // Over a window of ours no monitor is sure to hear the mouse leave.
+        guard watch == nil, cards.values.contains(where: { !$0.panel.ignoresMouseEvents }) else { return }
+        watch = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            self?.watch = nil
+            self?.point(NSEvent.mouseLocation)
         }
     }
 }

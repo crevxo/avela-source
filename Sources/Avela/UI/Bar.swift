@@ -158,6 +158,12 @@ final class NearbyView: NSView {
     override func mouseEntered(with event: NSEvent) { changed(true) }
     override func mouseExited(with event: NSEvent) { changed(false) }
 }
+/// Has to be told where the mouse is when its window starts or stops to take clicks,
+/// because macOS says nothing then.
+@MainActor protocol Hovers: NSView { func look(_ over: Bool) }
+extension NearbyView: Hovers {
+    func look(_ over: Bool) { changed(over) }
+}
 private struct PillGlass: ViewModifier {
     let flies: Bool
     func body(content: Content) -> some View {
@@ -261,7 +267,20 @@ class FloatingPanel: NSPanel {
     }
     // What lies over it, such as the field of the bar, does the same. macOS only moves it along.
     override var alphaValue: CGFloat { didSet { childWindows?.forEach { $0.alphaValue = alphaValue } } }
-    override var ignoresMouseEvents: Bool { didSet { childWindows?.forEach { $0.ignoresMouseEvents = ignoresMouseEvents } } }
+    override var ignoresMouseEvents: Bool {
+        didSet {
+            childWindows?.forEach { $0.ignoresMouseEvents = ignoresMouseEvents }
+            if ignoresMouseEvents != oldValue { tellHovers(contentView) }
+        }
+    }
+    private func tellHovers(_ view: NSView?) {
+        guard let view else { return }
+        if let view = view as? any Hovers {
+            let mouse = view.convert(convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
+            view.look(!ignoresMouseEvents && view.bounds.contains(mouse))
+        }
+        view.subviews.forEach(tellHovers)
+    }
     override func orderFrontRegardless() {
         super.orderFrontRegardless()
         // Its content places them once it can be seen.
@@ -282,7 +301,10 @@ final class BarWindow {
     static var aside: CGFloat = 0
     private let agent: Agent
     let panel = FloatingPanel(size: CGSize(width: 460, height: 300))
-    // The transparent part of the 460 x 300 panel can intercept clicks too.
+    /// Avela clicks something itself, which may lie below the bar.
+    var yields = false { didSet { sift() } }
+    private var seen = false
+    private var watch: Task<Void, Never>?
     var settingsOpen = false {
         didSet {
             if settingsOpen { panel.orderOut(nil) }
@@ -300,8 +322,46 @@ final class BarWindow {
         let view = NSHostingView(rootView: Bar(agent: agent))
         view.sizingOptions = []
         panel.contentView = view
+        panel.ignoresMouseEvents = true
+        heed()
     }
     let flight = Flight()
+
+    /// The window is much larger than what is drawn in it, and all of it would take
+    /// clicks. So it only takes them while the mouse is on something.
+    private func sift() {
+        var through = !seen || yields
+        // Someone who pulls the drop holds on to it, wherever the mouse goes.
+        if !through, NSEvent.pressedMouseButtons == 0 || panel.ignoresMouseEvents { through = !touches(NSEvent.mouseLocation) }
+        if panel.ignoresMouseEvents != through { panel.ignoresMouseEvents = through }
+        guard !through, watch == nil else { return }
+        // Over a window of ours no monitor is sure to hear the mouse leave.
+        watch = Task { [weak self] in
+            while let self, !panel.ignoresMouseEvents {
+                try? await Task.sleep(for: .milliseconds(50))
+                sift()
+            }
+            self?.watch = nil
+        }
+    }
+    private func touches(_ mouse: CGPoint) -> Bool {
+        // The X sticks out a little.
+        guard agent.working else { return place.insetBy(dx: -8, dy: -8).contains(mouse) }
+        let drop = dropPlace, width = min(360, Bar.width(agent.label, 12)) + 39
+        let pill = CGRect(x: drop.midX - width / 2, y: drop.minY - Bar.gap - agent.pillHeight, width: width, height: agent.pillHeight)
+        return hypot(mouse.x - drop.midX, mouse.y - drop.midY) < drop.width / 2 + 4 || pill.insetBy(dx: -4, dy: -4).contains(mouse)
+    }
+    /// It can also change its shape under a mouse that rests.
+    private func heed() {
+        withObservationTracking {
+            _ = (agent.working, agent.label, agent.pillHeight, agent.draft)
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.sift()
+                self?.heed()
+            }
+        }
+    }
     /// Where the window belongs, and how far from there it is while it comes in.
     private var home = CGPoint.zero, shift = CGSize.zero
     private func settle() {
@@ -332,7 +392,8 @@ final class BarWindow {
             settle()
             // Not quite nothing, or it wouldn't be drawn.
             panel.alphaValue = seen ? 1 : 0.01
-            panel.ignoresMouseEvents = !seen
+            self.seen = seen
+            sift()
             if !settingsOpen && !panel.isVisible { panel.orderFrontRegardless() }
         }
     }
@@ -375,7 +436,10 @@ final class BarWindow {
         let see: (NSEvent) -> Void = { [weak self] event in
             // Avela's own moves can go to another screen. The bar stays with the person.
             if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == Hands.mark { return }
-            MainActor.assumeIsolated { self?.follow(NSEvent.mouseLocation) }
+            MainActor.assumeIsolated {
+                self?.follow(NSEvent.mouseLocation)
+                self?.sift()
+            }
         }
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged], handler: see),

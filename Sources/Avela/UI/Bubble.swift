@@ -48,7 +48,12 @@ private struct Touch: NSViewRepresentable {
         view.setAccessibilityLabel(label)
     }
 }
-final class TouchView: NSView {
+final class TouchView: NSView, Hovers {
+    func look(_ over: Bool) {
+        guard self.over != over else { return }
+        self.over = over
+        tell(.zero)
+    }
     var tap: () -> Void = {}
     var offer: () -> NSMenu? = { nil }
     var changed: (_ over: Bool, _ down: Bool, _ pull: CGSize) -> Void = { _, _, _ in }
