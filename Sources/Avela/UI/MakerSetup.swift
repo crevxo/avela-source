@@ -157,8 +157,9 @@ private struct ClaudeAccountView: View {
                 try Task.checkCancellation()
                 let old = current
                 current = next
+                // The first time nobody knows which account the running one has.
+                if old != next { ClaudeCode.accountChanged() }
                 if let old, next.changed(from: old) {
-                    ClaudeCode.accountChanged()
                     done(true)
                 } else if login {
                     if !next.active { problem = "Claude Code hasn’t signed in yet." }

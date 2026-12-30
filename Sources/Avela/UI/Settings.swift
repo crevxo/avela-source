@@ -103,7 +103,7 @@ struct Settings: View {
                 }
             }
             if maker == .claudeCode {
-                row("Use ChatGPT at Claude’s limit", "Shares the request and screen with ChatGPT") {
+                row("Use ChatGPT at Claude’s limit", ClaudeCode.backupUntil.map { "Using ChatGPT until \($0.formatted(date: .omitted, time: .shortened))" } ?? "Sends your requests, screen and memories to ChatGPT") {
                     Toggle("Use ChatGPT at Claude’s limit", isOn: Binding { fallback } set: { fallback = $0; desk.setFallback($0) })
                 }
                 if fallback {

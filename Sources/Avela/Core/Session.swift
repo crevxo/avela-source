@@ -138,6 +138,7 @@ final class Session {
             let when = Date.now
             Task { @MainActor in self?.interrupted(act, at: when) }
         }
+        ClaudeCode.switched = { [weak self] in self?.say("Claude’s limit is reached. Using ChatGPT now") }
         live.spent = { Budget.add($0) }
         live.mayGoOn = { Budget.left }
         takeover.onEscapeTwice = { [weak self] in
@@ -878,6 +879,10 @@ final class Session {
             do {
                 result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
             } catch let shared as Hands.Shared {
+                if shared.began {
+                    note(step, for: job)
+                    usedYes()
+                }
                 try check(mine)
                 notes.append(shared.localizedDescription)
                 changed = true
@@ -1196,7 +1201,8 @@ final class Session {
     }
     // The bar and its microphone indicator are hidden behind Settings.
     func pauseListeningForSettings() {
-        if voice { deafen() }
+        // A task would go on without a way to stop it, and could type into Settings.
+        if task != nil { stop() } else if voice { deafen() }
     }
     func stop() {
         quiet()

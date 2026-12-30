@@ -160,7 +160,9 @@ final class Hands: @unchecked Sendable {
     /// The person's mouse came first. The AI goes on from a new picture.
     struct Shared: LocalizedError {
         let errorDescription: String?
-        init(_ words: String) { errorDescription = words }
+        /// Part of the step was done already.
+        let began: Bool
+        init(_ words: String, began: Bool = false) { (errorDescription, self.began) = (words, began) }
     }
     /// Until the person's mouse rests, or for as long as a step would wait.
     func rest(stop: @escaping @Sendable () -> Bool) async { _ = try? await waitForMouse(stop) }
@@ -184,7 +186,7 @@ final class Hands: @unchecked Sendable {
 
     private func pointer(_ step: Step, _ point: CGPoint, _ area: CGRect, _ quick: Bool,
                          _ aim: Aim, _ control: Control?, _ stop: () -> Bool) async throws {
-        let start = now
+        let start = now, acts = takeover.mouse.acts
         var retry = false
         while true {
             let (waited, borrowed) = try await waitForMouse(stop, since: start, quick: quick && !retry)
@@ -195,6 +197,8 @@ final class Hands: @unchecked Sendable {
             do {
                 if waited || retry, !aim.places.isEmpty {
                     let stale = Shared("The target moved or changed while waiting for the mouse. Nothing was clicked. Look again.")
+                    // Rows that look the same can have changed places.
+                    if takeover.mouse.acts != acts { throw stale }
                     if let control, control.find(in: await Scan.read(area).controls)?.frame != control.frame { throw stale }
                     try checkPointer()
                     guard aim.places.allSatisfy({ $0.window != nil && ($0.role != nil || $0.frame != nil) }),
@@ -234,7 +238,7 @@ final class Hands: @unchecked Sendable {
                         if step.action == .doubleClick {
                             try await pause(0.03, stop)
                             guard takeover.mouse.changes == borrowed.changes, !held else {
-                                throw Shared("The person used the mouse after the first click. Only one click was done. Look again.")
+                                throw Shared("The person used the mouse after the first click. Only one click was done. Look again.", began: true)
                             }
                             try await click(point, button, count: 2, stop)
                         }
@@ -308,7 +312,7 @@ final class Hands: @unchecked Sendable {
             try check(stop)
             if let changes, changes != takeover.mouse.changes {
                 if left == distance { throw Yield() }
-                throw Shared("The person used the mouse, so scrolling stopped partway. Look again.")
+                throw Shared("The person used the mouse, so scrolling stopped partway. Look again.", began: true)
             }
             let part = max(-120, min(120, left))
             left -= part
@@ -996,6 +1000,8 @@ struct Mouse {
     private var dx = 0.0, dy = 0.0
     private var dragX = 0.0, dragY = 0.0
     private(set) var changes = 0, clicks = 0
+    /// Clicks and scrolls, but not moves.
+    private(set) var acts = 0
     /// All of the way since the start.
     private(set) var x = 0.0, y = 0.0
     private(set) var interrupted = false
@@ -1024,6 +1030,7 @@ struct Mouse {
         guard time > answered else { return }
         last = time
         changes &+= 1
+        acts &+= 1
         if click {
             clicks &+= 1
             interrupted = true

@@ -21,9 +21,20 @@ final class ClaudeCode: Thinker {
     static let fallbackModelKey = "claudeFallbackChatGPTModel"
     private var backupChoice: String?
     private static let retryKey = "claudeFallbackRetryAt"
+    /// Tells the person that ChatGPT answers now. Once each time.
+    static var switched: () -> Void = {}
+    private var told = false
+    /// ChatGPT answers until then.
+    static var backupUntil: Date? {
+        guard let end = UserDefaults.standard.object(forKey: retryKey) as? Date, end > .now else { return nil }
+        return end
+    }
+    /// The one that is in use, which has to let go of an old account.
+    private static weak var inUse: ClaudeCode?
 
     func restoreFallback(from store: UserDefaults) {
         defaults = store
+        Self.inUse = self
         fallbackEnabled = store.bool(forKey: "claudeToChatGPT")
         if fallbackEnabled { retryAt = store.object(forKey: Self.retryKey) as? Date }
     }
@@ -31,6 +42,7 @@ final class ClaudeCode: Thinker {
         backup?.close()
         backup = nil
         retryAt = nil
+        told = false
         defaults?.removeObject(forKey: Self.retryKey)
     }
     @MainActor private final class Attempt {
@@ -156,8 +168,13 @@ final class ClaudeCode: Thinker {
         _ = try await run(["auth", "login", "--claudeai"], requireSuccess: true)
         return try await account()
     }
+    /// The program keeps the account it was started with, so it has to start again.
     static func accountChanged() {
         UserDefaults.standard.removeObject(forKey: retryKey)
+        guard let inUse, !inUse.closed else { return }
+        inUse.resetFallback()
+        inUse.last = nil
+        inUse.hangUp()
     }
     /// What the person types in Terminal. The sign-in is between them and Anthropic.
     nonisolated static var signInCommand: String {
@@ -253,6 +270,10 @@ final class ClaudeCode: Thinker {
             backup = plan
         }
         plan.fast = fast
+        if !told {
+            told = true
+            Self.switched()
+        }
         return try await plan.ask(text, shot: shot, act: act, said: said)
     }
 
