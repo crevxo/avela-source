@@ -2,7 +2,7 @@
 # Builds Avela.app and puts it in Applications.
 set -euo pipefail
 cd "$(dirname "$0")"
-VERSION="0.5.11"
+VERSION="0.5.12"
 # One build number per revision, including rebuilds of the same release.
 BUILD="$(git rev-list --count HEAD 2>/dev/null || echo 1)"
 STAGE="$(mktemp -d)"
