@@ -44,14 +44,17 @@ struct Stalls {
     private var rounds: [Round] = []
     private var warned = false
     private var calls = 0
+    private var waits = 0
 
-    mutating func observe(_ steps: [Step], look: Int, waiting: Bool = false) -> Result {
+    mutating func observe(_ steps: [Step], look: Int, waiting: Bool = false, advanced: Bool = false) -> Result {
         if !waiting {
             // Animations and changing item names can defeat screen comparisons across checkpoints.
-            calls += 1
-            if calls >= 400 { return .stop }
+            calls = advanced ? 0 : calls + 1
+            waits = steps.allSatisfy { $0.action == .wait } ? waits + 1 : 0
+            if calls >= 400 || waits >= 60 { return .stop }
         }
         if waiting {
+            waits = 0
             rounds = []
             return .proceed
         }

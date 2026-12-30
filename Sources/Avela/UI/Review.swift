@@ -22,7 +22,7 @@ final class Review {
         close()
         self.question = question
         since = .now
-        let view = NSHostingView(rootView: ReviewView(words: question.words) { [weak self] in self?.answer($0) })
+        let view = NSHostingView(rootView: ReviewView(words: question.words) { [weak self] in guard self?.question?.id == question.id else { return }; self?.answer($0) })
         // Measured first. Without sizing options it has no size to tell.
         let size = view.fittingSize
         view.sizingOptions = []
@@ -48,6 +48,7 @@ final class Review {
         panel.orderOut(nil)
     }
     private func answer(_ yes: Bool) {
+        guard !yes || Date.now.timeIntervalSince(since) > 0.5 else { return }
         let asked = question
         if yes, asked != nil { onApproval() }
         close()
@@ -73,7 +74,7 @@ final class Review {
         InstallEventHandler(GetEventDispatcherTarget(), { _, event, me in
             var id = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
-            guard id.id == 2, let me else { return OSStatus(eventNotHandledErr) }
+            guard id.signature == 0x4156_4C41, id.id == 2, let me else { return OSStatus(eventNotHandledErr) }
             let review = Unmanaged<Review>.fromOpaque(me).takeUnretainedValue()
             MainActor.assumeIsolated { review.pressed() }
             return noErr

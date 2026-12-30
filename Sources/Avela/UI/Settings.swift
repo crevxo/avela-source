@@ -60,7 +60,12 @@ struct Settings: View {
         (_newer, _money) = (State(initialValue: desk.newer()), State(initialValue: Self.spent))
     }
     var body: some View {
-        rows.windowMargins(flexible: true)
+        ViewThatFits(in: .vertical) {
+            rows.windowMargins(flexible: true)
+            ScrollView { rows.windowMargins(flexible: true) }.fixedSize(horizontal: true, vertical: false)
+        }
+        .frame(maxHeight: max(1, (NSScreen.main?.visibleFrame.height ?? 800) - 16))
+        .fixedSize(horizontal: true, vertical: true)
         .onAppear {
             (fast, login, menuBar, updates) = (desk.fast, desk.login, desk.menuBar, desk.updates)
             refresh()
@@ -71,7 +76,6 @@ struct Settings: View {
         SettingsRows(limit: min(776, (NSScreen.main?.visibleFrame.height ?? 800) - 16) - 64) {
             HStack {
                 Text("Settings").font(.system(size: 24, weight: .bold))
-                Text("v\(Updater.version) · Build \(Updater.build)").foregroundStyle(.secondary)
                 Spacer()
                 Button("Done", action: desk.done).buttonStyle(.bordered).keyboardShortcut("w", modifiers: .command)
             }
@@ -105,11 +109,17 @@ struct Settings: View {
                 if fallback {
                     row("Fallback model", "ChatGPT plan") { FallbackPicker() }
                 }
-                row("Start before I finish", "Faster, but uses more of your plan") {
-                    Toggle("Start before I finish", isOn: Binding { early } set: { early = $0; ClaudeCode.startsEarly = $0 })
+            }
+            row("Live", live.isEmpty ? "Reacts while you’re still talking" : money) {
+                if !live.isEmpty { Button("Key and limit…", action: desk.editLive).buttonStyle(.bordered) }
+                Picker("Live", selection: Binding { live } set: { live = $0; desk.setLive($0) }) {
+                    Text("Off").tag("")
+                    Text("On").tag(Live.Model.full.rawValue)
+                    Text("On, lower cost").tag(Live.Model.mini.rawValue)
                 }
             }
-            row("Work in the background", "Avela leaves your screen to you") {
+            Divider().frame(maxWidth: .infinity)
+            row("Work in the background", "Some steps still bring a window forward") {
                 Toggle("Work in the background", isOn: $background)
             }
             row("Mouse speed") {
@@ -118,33 +128,36 @@ struct Settings: View {
                 }
                 .pickerStyle(.segmented)
             }
-            row("Stop listening", "Saves usage") {
+            if maker == .claudeCode {
+                row("Start before I finish", "Faster, but uses more of your plan") {
+                    Toggle("Start before I finish", isOn: Binding { early } set: { early = $0; ClaudeCode.startsEarly = $0 })
+                }
+            }
+            row("Stop listening", "Choose when Avela stops listening") {
                 Picker("Stop listening", selection: Binding { rest } set: { rest = $0; Session.Rest.chosen = $0 }) {
                     ForEach(Session.Rest.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
             }
             Divider().frame(maxWidth: .infinity)
-            row("Live", live.isEmpty ? "Reacts while you’re still talking" : money) {
-                if !live.isEmpty { Button("Key and limit…", action: desk.editLive).buttonStyle(.bordered) }
-                Picker("Live", selection: Binding { live } set: { live = $0; desk.setLive($0) }) {
-                    Text("Off").tag("")
-                    Text("On").tag(Live.Model.full.rawValue)
-                    Text("On, cheaper").tag(Live.Model.mini.rawValue)
-                }
+            row("Memory", Memory.shared.facts.isEmpty ? "Nothing yet" : Memory.shared.facts.count == 1 ? "1 thing" : "\(Memory.shared.facts.count) things") { Button("Show…", action: desk.memory).buttonStyle(.bordered) }
+            if hasChats {
+                row("Claude Code chats", "Lets your AI read them") { Toggle("Claude Code chats", isOn: Binding { chats } set: { chats = $0; Chats.on = $0 }) }
             }
             Divider().frame(maxWidth: .infinity)
             row("Sounds") { Toggle("Sounds", isOn: Binding { sounds } set: { sounds = $0; Sounds.shared.on = $0 }) }
             row("Open at login") { Toggle("Open at login", isOn: Binding { login } set: { login = desk.setLogin($0) }) }
             row("Show in menu bar") { Toggle("Show in menu bar", isOn: Binding { menuBar } set: { menuBar = $0; desk.setMenuBar($0) }) }
-            if !works { row("Version") { Text(Updater.version).foregroundStyle(.white.opacity(0.75)) } } else { row("Automatic updates", newer.map { "Version \($0) is ready" } ?? "Version \(Updater.version)") {
-                if newer != nil { Button("Update now", action: desk.update).buttonStyle(.bordered) }
-                Toggle("Automatic updates", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
-            } }
-            if hasChats {
-                row("Claude Code chats", "Lets your AI read them") { Toggle("Claude Code chats", isOn: Binding { chats } set: { chats = $0; Chats.on = $0 }) }
-            }
-            row("Memory", Memory.shared.facts.isEmpty ? "Nothing yet" : Memory.shared.facts.count == 1 ? "1 thing" : "\(Memory.shared.facts.count) things") { Button("Show…", action: desk.memory).buttonStyle(.bordered) }
             row("Permissions") { Button("Review…", action: desk.permissions).buttonStyle(.bordered) }
+            let version = "\(Updater.version) · Build \(Updater.build)"
+            if works {
+                let ready = newer.map { " · Version \($0) is ready" } ?? ""
+                row("Automatic updates", "Version \(version)\(ready)") {
+                    if newer != nil { Button("Update now", action: desk.update).buttonStyle(.bordered) }
+                    Toggle("Automatic updates", isOn: Binding { updates } set: { updates = $0; desk.setUpdates($0) })
+                }
+            } else {
+                row("Version") { Text(version).foregroundStyle(.white.opacity(0.75)) }
+            }
         }
         .labelsHidden()
         .toggleStyle(SwitchToggleStyle(tint: Mark.hue))

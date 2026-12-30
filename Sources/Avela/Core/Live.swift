@@ -336,6 +336,9 @@ final class Live {
         guard !calls.isEmpty else {
             return settle(run, .success(run.reply))
         }
+        guard calls.first?["call_id"] as? String != nil else {
+            return settle(run, .failure(Trouble("Live sent an incomplete request. Try again.")))
+        }
         run.called = true
         run.open = Set(calls.compactMap { $0["call_id"] as? String })
         guard mayGoOn() else { return settle(run, .failure(OverLimit())) }

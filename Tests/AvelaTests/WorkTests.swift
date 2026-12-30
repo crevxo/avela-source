@@ -31,6 +31,28 @@ struct WorkTests {
         #expect(Consent.Job(doc, effect: .pay, app: "Safari") == nil)
     }
 
+    @Test func linkSharingNeedsTheWholeRequest() throws {
+        let job = try #require(Consent.Job(doc, effect: .agree, app: "Safari"))
+        for words in ["Don’t " + request, request + " if I agree", "Give Ana commenter access on these 30 docs and copy the link",
+                      "Give anyone with the link commenter access on these 29 docs",
+                      "Give anyone with the link commenter access on 30 photos"] {
+            var approvals = Consent.Approvals()
+            approvals.begin(words)
+            let answer1 = approvals.allow(job, item: "Budget", target: "Commenter")
+            #expect(!answer1)
+        }
+        var approvals = Consent.Approvals()
+        approvals.begin(request)
+        let answer2 = approvals.allow(job, item: "Budget", target: "Commenter and editor", document: "/a")
+        #expect(!answer2)
+        let answer3 = approvals.allow(job, item: "Budget", target: "Done", document: "/a")
+        #expect(answer3)
+        let answer4 = approvals.allow(job, item: "Plan", target: "Done", document: "/a")
+        #expect(!answer4)
+        let answer5 = approvals.allow(job, item: "Budget", target: "Done", document: "/a")
+        #expect(!answer5)
+    }
+
     @Test func oneDocAndThirtyMore() throws {
         let args: [String: Any] = [
             "action": "click", "control": 1, "effect": "agree", "group": "these 31 docs", "count": 31,

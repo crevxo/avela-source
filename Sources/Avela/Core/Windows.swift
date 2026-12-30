@@ -173,7 +173,7 @@ enum Windows {
         if let value = AXValueCreate(.cgPoint, &point) { AXUIElementSetAttributeValue(window, kAXPositionAttribute as CFString, value) }
         if let value = AXValueCreate(.cgSize, &size) { AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, value) }
         // Some only come in steps of a line, such as terminals.
-        return self.frame(window).map { abs($0.width - frame.width) < 30 && abs($0.height - frame.height) < 30 && abs($0.minX - frame.minX) < 30 } == true
+        return self.frame(window).map { abs($0.width - frame.width) < 30 && abs($0.height - frame.height) < 30 && abs($0.minX - frame.minX) < 30 && abs($0.minY - frame.minY) < 30 } == true
     }
 
     private static func value(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
@@ -242,7 +242,10 @@ extension Hands.Window {
     }
     func raise() throws {
         guard let window = ax, current == self else { throw Hands.Shared("The window changed.") }
+        let application = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(application, 0.25)
+        AXUIElementSetMessagingTimeout(window, 0.25)
         AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(AXUIElementCreateApplication(owner), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        AXUIElementSetAttributeValue(application, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
     }
 }

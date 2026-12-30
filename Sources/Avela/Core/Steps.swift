@@ -420,7 +420,8 @@ enum Steps {
         look in one call, such as clicking a field, cmd+a, typing, tab and typing again. End the call before a click that \
         follows a change, because you have to look again first. Every result comes with a new image, so use wait only for real \
         loading. Check that what was asked for really happened, not just that you clicked. If it didn't work, find the target \
-        again and try another way. Never ask whether to continue a long job.
+        again and try another way. Never repeat a send, payment, deletion, share or text entry when delivery is uncertain. \
+        Check the actual recipient, message, selection and permission before acting. Never ask whether to continue a long job.
 
         On the first step give doing and progress. Ask only for missing information. Only act on the person's request. For consequential actions, including keys, \
         give effect, site, group, count, item and purpose. Keep these stable across the job except for item. For sharing use agree, \

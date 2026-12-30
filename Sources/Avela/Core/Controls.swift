@@ -252,12 +252,12 @@ enum Scan {
             at += 1
             var raw: CFArray?
             let answer = AXUIElementCopyMultipleAttributeValues(item, names, [], &raw)
-            if answer == .cannotComplete { open[window].late = true }
+            if answer == .cannotComplete || (only != nil && answer != .success) { open[window].late = true }
             guard answer == .success, let values = raw as? [AnyObject], values.count == 8 else { continue }
             let role = values[0] as? String ?? "", frame = Self.frame(values[4], values[5])
             if values[1] as? String == kAXSecureTextFieldSubrole {
                 if let frame { result.secrets.append(Secret(pid: pid, frame: frame, focused: false, window: open[window].element, rank: rank)) }
-                else if only != nil { result.unread = [area] }
+                else { result.unread = [area] }
                 continue
             }
             // What is scrolled out of sight can't be clicked, and neither can what's in it.
@@ -308,7 +308,7 @@ enum Scan {
         var point = CGPoint.zero, extent = CGSize.zero
         guard CFGetTypeID(at) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID(),
               AXValueGetValue(at as! AXValue, .cgPoint, &point), AXValueGetValue(size as! AXValue, .cgSize, &extent),
-              extent.width > 0, extent.height > 0, point.x.isFinite, point.y.isFinite
+              extent.width > 0, extent.height > 0, extent.width.isFinite, extent.height.isFinite, point.x.isFinite, point.y.isFinite
         else { return nil }
         return CGRect(origin: point, size: extent)
     }

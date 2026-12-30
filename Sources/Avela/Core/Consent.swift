@@ -64,8 +64,12 @@ extension Consent {
             guard (1...50).contains(step.count), step.effect == effect, !app.isEmpty, !step.group.isEmpty, !step.item.isEmpty,
                   !step.site.isEmpty, !step.purpose.isEmpty, [.agree, .send, .delete, .move, .run].contains(effect) else { return nil }
             if let host, host != step.site.lowercased() { return nil }
+            guard [step.group, step.item, step.site, step.purpose, step.audience].allSatisfy({ value in
+                value == value.trimmingCharacters(in: .whitespacesAndNewlines)
+                    && !value.unicodeScalars.contains { $0.properties.isBidiControl || CharacterSet.newlines.contains($0) }
+            }) else { return nil }
             let sharing = effect == .agree && Self.roles.contains(step.purpose.lowercased())
-            if sharing && step.audience.isEmpty { return nil }
+            if sharing == step.audience.isEmpty { return nil }
             if effect == .delete && step.purpose != "delete" { return nil }
             if step.action == .type {
                 guard [.send, .run].contains(effect), let text = step.text,
@@ -111,7 +115,9 @@ extension Consent {
             return group.lowercased().split(separator: " ").compactMap { Int($0) ?? numbers[String($0)] }.first
         }
         func includes(_ item: String) -> Bool {
+            guard !item.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             if collection, let number, number != count { return false }
+            if !collection && Set(names.map { $0.lowercased() }).count != count { return false }
             if count > 1 && item == group { return false }
             if effect == .send {
                 return names.contains(item) && names.count == count && !["it", "this", "that", "them", "everyone"].contains(item.lowercased())
@@ -128,14 +134,12 @@ extension Consent {
             if Consent.isWeighty(label) { return false }
             if effect == .delete {
                 if label.firstMatch(of: #/\b(?:all|everything|empty|permanently)\b/#) != nil { return false }
-                for prefix in ["delete ", "remove ", "erase "] where label.hasPrefix(prefix) {
-                    return label == prefix + item.lowercased()
+                return ["delete", "remove", "erase", "move to trash", "move to bin"].contains {
+                    label == $0 || label == $0 + " " + item.lowercased()
                 }
             }
             if effect == .send {
-                if label.hasPrefix("send to ") { return label == "send to " + item.lowercased() }
-                if label.hasPrefix("send ") && label != "send message" && label != "send email" { return false }
-                if label.firstMatch(of: #/\b(?:publish|post|everyone|all)\b/#) != nil { return false }
+                return ["send", "send message", "send email", "send to " + item.lowercased()].contains(label)
             }
             guard effect == .agree else { return true }
             if access, label.firstMatch(of: #/\b(?:owner|manage|install|authorize|agree|everyone|publish)\b/#) != nil { return false }
@@ -151,35 +155,38 @@ extension Consent {
             return !access || !label.hasPrefix("allow")
         }
 
-        /// Nobody says it the same way twice. The role, the link and how many have to be right.
+        /// Nobody says it the same way twice. Who, the role, the kind of thing and how many have to be right.
         private func plainly(_ request: String) -> Bool {
-            guard audience == "anyone with the link", request.firstMatch(of: #/\blink\b/#) != nil,
-                  request.firstMatch(of: #/\b(?:give|let|make|set|share|allow|change|turn|add)\b/#) != nil else { return false }
+            guard audience == "anyone with the link", collection || count == 1, group.lowercased().contains("doc"),
+                  request.firstMatch(of: #/\b(?:anyone|anybody|everyone) (?:with|w|w/|who has|that has|having) ?(?:the |a )?link\b/#) != nil,
+                  request.firstMatch(of: #/\b(?:docs?|documents?)\b/#) != nil,
+                  request.firstMatch(of: #/^(?:give|let|make|set|share|allow|change|turn|add)\b/#) != nil else { return false }
             let comments = request.firstMatch(of: #/\bcomment(?:er|or|ers|ors|ing)?\b/#) != nil
             let edits = request.firstMatch(of: #/\bedit(?:or|er|ors|ers|ing)?\b/#) != nil
             let views = request.firstMatch(of: #/\b(?:view(?:er|ers|ing)?|read)\b/#) != nil
             guard (comments, edits, views) == (purpose == "commenter", purpose == "editor", purpose == "viewer") else { return false }
             let numbers = request.matches(of: #/\b[0-9]+\b/#).compactMap { Int($0.output) }
-            return numbers.isEmpty ? count == 1 : numbers == [count] || numbers == [count - 1]
+            if numbers.isEmpty { return count == 1 && request.firstMatch(of: #/\b(?:docs|documents|all|every|each|other|others|same|rest)\b/#) == nil }
+            return numbers == [count] || (numbers == [count - 1] && request.contains("other"))
         }
 
         func requested(_ words: String) -> Bool {
             let line = words.trimmingCharacters(in: .whitespacesAndNewlines)
                 .replacing(#/(?i)^(?:please |can you |could you )/#, with: "")
             let lower = line.lowercased().replacing("’", with: "'"), what = group.lowercased().replacing("’", with: "'")
-            guard !lower.contains("\n"), lower.firstMatch(of: stops) == nil else { return false }
+            guard !lower.contains(where: \.isNewline), lower.firstMatch(of: stops) == nil,
+                  lower.firstMatch(of: #/\b(?:except|excluding|but|not|never|only|don't|dont|instead|without|unless|if)\b/#) == nil else { return false }
             if effect == .send {
-                guard Consent.covers(line, said: [line], effect: .send, target: "") else { return false }
+                guard lower.firstMatch(of: doubts) == nil, Consent.covers(line, said: [line], effect: .send, target: "") else { return false }
                 return ["text", "email", "message", "tell", "send"].contains { verb in
-                    [" ", " that ", " saying ", ": "].contains { gap in
+                    [" that ", " saying ", ": "].contains { gap in
                         line == "\(verb) \(group)\(gap)\(purpose)" || line == "\(verb.capitalized) \(group)\(gap)\(purpose)"
                     }
                 }
             }
             let request = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?!"))
             guard request.firstMatch(of: doubts) == nil else { return false }
-            if collection, number == nil { return false }
-            if request.firstMatch(of: #/\b(?:except|excluding|but|not|never|only if)\b/#) != nil { return false }
+            if collection, number != count { return false }
             if effect == .delete, number == nil,
                what.firstMatch(of: #/\b(?:all|everything|them|those|these|every)\b/#) != nil { return false }
             switch effect {
@@ -199,7 +206,7 @@ extension Consent {
                         return rest == "\(command) \(first) and do the same for \(count - 1) other docs"
                     }
                 }
-            case .run: return line == "run \(purpose) in \(group)"
+            case .run: return false
             default: return false
             }
         }
@@ -207,8 +214,11 @@ extension Consent {
 
     struct Approvals {
         private var grants: [Job: [String: String]] = [:]
+        private var completed: [Job: Set<String>] = [:]
+        private var confirmed: Set<Job> = []
         private var request = ""
         private(set) var declined = false
+        var used: Int { grants.values.reduce(0) { $0 + $1.count } }
         var unfinished: Bool { grants.contains { $0.value.count < $0.key.count } }
 
         static func continues(_ words: String) -> Bool {
@@ -226,16 +236,25 @@ extension Consent {
             self = Approvals()
             declined = true
         }
+        func confirmedByPerson(_ job: Job) -> Bool { confirmed.contains(job) }
         func available(_ job: Job, item: String, document: String?) -> Bool {
             guard job.includes(item) else { return false }
             let items = grants[job] ?? [:]
-            if let old = items[item] { return job.access && old == (document ?? "") }
+            if let old = items[item] {
+                return job.access && old == (document ?? "") && completed[job]?.contains(item) != true
+            }
+            if items.keys.contains(where: { $0.caseInsensitiveCompare(item) == .orderedSame }) { return false }
+            if job.access, let document, items.values.contains(document) { return false }
             return items.count < job.count && (grants.count < 50 || grants[job] != nil)
         }
         mutating func allow(_ job: Job, item: String, target: String, document: String? = nil, yes: Bool = false) -> Bool {
             guard !declined, available(job, item: item, document: document), job.fits(target, item: item),
                   yes || grants[job] != nil || (grants.isEmpty && job.requested(request)) else { return false }
+            if yes { confirmed.insert(job) }
             grants[job, default: [:]][item] = document ?? ""
+            if job.access && ["done", "save", "save changes"].contains(target.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)) {
+                completed[job, default: []].insert(item)
+            }
             return true
         }
     }

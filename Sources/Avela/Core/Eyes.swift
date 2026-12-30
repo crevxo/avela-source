@@ -116,7 +116,7 @@ actor Eyes {
     /// Asking for the list takes longer than the picture itself, so it's kept for a few seconds.
     private func find(_ display: CGDirectDisplayID, _ area: CGRect) async throws -> (SCDisplay, [SCRunningApplication]) {
         func pick(_ list: SCShareableContent) -> (SCDisplay, [SCRunningApplication])? {
-            guard let screen = list.displays.first(where: { $0.displayID == display }), screen.frame.size == area.size
+            guard let screen = list.displays.first(where: { $0.displayID == display }), screen.frame == area
             else { return nil }
             let me = ProcessInfo.processInfo.processIdentifier, id = Bundle.main.bundleIdentifier
             let own = list.applications.filter { $0.processID == me || (id != nil && $0.bundleIdentifier == id) }
