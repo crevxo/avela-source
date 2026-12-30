@@ -46,7 +46,15 @@ final class Hands: @unchecked Sendable {
         let place = Self.point(step.x, step.y, on: area)
         switch step.action {
         case .scroll where place == nil:
-            try await scroll(step.dy ?? 0, stop)
+            let start = now
+            while true {
+                let mouse = try await waitForMouse(stop, since: start, quick: quick).mouse
+                do {
+                    // They said it themselves, so a mouse that moves is no reason to stop.
+                    try await scroll(step.dy ?? 0, stop, changes: quick ? nil : mouse.changes)
+                    break
+                } catch is Yield {}
+            }
         case .move, .click, .doubleClick, .rightClick, .drag, .scroll:
             let spot = try needed(place)
             let before = step.action == .click ? Self.menu(at: spot) : nil
@@ -58,7 +66,13 @@ final class Hands: @unchecked Sendable {
         case .type:
             try await type(step.text ?? "", sure, clicks ?? takeover.mouse.clicks, stop)
         case .window:
+            let front = Self.front?.processIdentifier
             try await waitForMouse(stop, quick: quick)
+            // An app that was just opened may come to the front meanwhile.
+            let after = Self.front?.processIdentifier
+            if after != front, after != slow?.pid {
+                throw Shared("The person went to another app while Avela waited for the mouse, so no window was moved. Look again.")
+            }
             // Or it would move the window of the app before.
             if let slow, slow.at.duration(to: .now) < .seconds(10), Self.front?.processIdentifier != slow.pid {
                 throw Trouble("The app that was opened isn't in front yet, so no window was moved. Look again first.")

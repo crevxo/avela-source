@@ -45,6 +45,8 @@ final class Session {
     /// The person used the Mac since that picture, so it may be out of date.
     private var touched: Takeover.Act?
     private var refused = 0
+    /// Why a quick command gave way to the person's mouse.
+    private var gaveWay: String?
     /// Something on the screen moves by itself, such as a video.
     private var moving = false
     /// The AI restyled or rewrote the answer itself in this request.
@@ -587,15 +589,17 @@ final class Session {
         agent.phase = .acting
         takeover.start()
         let ready = step
+        gaveWay = nil
         task = Task {
             do {
                 // A click means where the mouse is. Everything else goes to the window in use.
                 if ready.x == nil { await face() }
-                _ = try await perform([ready], mine, quick: quick || [.open, .window].contains(ready.action))
+                _ = try await perform([ready], mine, quick: quick || [.open, .window, .scroll].contains(ready.action))
                 // Long enough to be read.
                 try await Task.sleep(for: .milliseconds(350))
                 if mine == turn {
                     end()
+                    if let gaveWay { say(gaveWay) }
                     goOn()
                 }
             } catch let trouble as Trouble where mine == turn {
@@ -758,6 +762,7 @@ final class Session {
                 // of them uses some of the plan.
                 if touched == .click { await Task.detached { await hands.rest(stop: { Current.turn != mine }) }.value }
                 try check(mine)
+                gaveWay = "You were using the mouse, so I left it"
                 notes.append("The person used the Mac in the meantime, so this and what came after it were not done. Look at the new picture and go on.")
                 changed = true
                 break
@@ -856,6 +861,7 @@ final class Session {
             let typingNow = step.action == .type || step.action == .press
             let clicks = takeover.mouse.clicks
             if typingNow, touched == .click {
+                gaveWay = "You were using the mouse, so I left it"
                 notes.append("The person clicked before typing began. Nothing was typed. Look again.")
                 changed = true
                 break
@@ -879,6 +885,7 @@ final class Session {
             do {
                 result = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
             } catch let shared as Hands.Shared {
+                gaveWay = shared.began ? "You used the mouse, so I stopped partway" : "You were using the mouse, so I left it"
                 if shared.began {
                     note(step, for: job)
                     usedYes()
