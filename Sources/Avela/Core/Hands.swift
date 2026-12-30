@@ -16,7 +16,12 @@ final class Hands: @unchecked Sendable {
     let takeover = Takeover()
     private let source: CGEventSource?
     /// An app that was opened and wasn't in front yet. Steps run one at a time.
-    private var slow: (pid: pid_t, at: ContinuousClock.Instant)?
+    private let appLock = NSLock()
+    private var pendingApp: (pid: pid_t, at: ContinuousClock.Instant)?
+    private var slow: (pid: pid_t, at: ContinuousClock.Instant)? {
+        get { appLock.withLock { pendingApp } }
+        set { appLock.withLock { pendingApp = newValue } }
+    }
 
     init() {
         // A private state keeps keys the person is holding out of our shortcuts.
@@ -31,11 +36,12 @@ final class Hands: @unchecked Sendable {
     /// Returns a sentence for the AI when there is something to tell it. `sure`
     /// means that the person said yes to this step.
     func perform(_ step: Step, on area: CGRect, sure: Bool = false, quick: Bool = false,
-                 aim: Aim? = nil, control: Control? = nil, clicks: Int? = nil,
+                 focus: Focus? = nil, since: Int? = nil, aim: Aim? = nil, real: Bool = false, drawn: Pointer? = nil,
                  stop: @escaping @Sendable () -> Bool) async throws -> String? {
         if step.action.draws { return nil }
         try check(stop)
-        if step.action == .open { return try await open(step.text ?? "", quick, stop) }
+        let acts = since ?? takeover.mouse.acts
+        if step.action == .open { return try await open(step.text ?? "", quick, acts, stop) }
         if step.action == .wait {
             try await pause(1, stop)
             return nil
@@ -43,42 +49,58 @@ final class Hands: @unchecked Sendable {
         guard Self.allowed else {
             throw Trouble("Avela can't use the mouse and keyboard yet. Allow it in System Settings under Accessibility.")
         }
-        let place = Self.point(step.x, step.y, on: area)
+        var place = Self.point(step.x, step.y, on: area)
+        if step.action == .scroll, place == nil, let frame = Windows.inUse() { place = CGPoint(x: frame.midX, y: frame.midY) }
         switch step.action {
-        case .scroll where place == nil:
-            let start = now
-            while true {
-                let mouse = try await waitForMouse(stop, since: start, quick: quick).mouse
-                do {
-                    // They said it themselves, so a mouse that moves is no reason to stop.
-                    try await scroll(step.dy ?? 0, stop, changes: quick ? nil : mouse.changes)
-                    break
-                } catch is Yield {}
-            }
         case .move, .click, .doubleClick, .rightClick, .drag, .scroll:
             let spot = try needed(place)
             let before = step.action == .click ? Self.menu(at: spot) : nil
-            let target = aim ?? danger(step, on: area)
-            try await pointer(step, spot, area, quick, target, control, stop)
+            let expected = aim ?? danger(step, on: area, at: spot)
+            let route = expected.route
+            guard let route, Self.window(at: spot) == route.window else { throw Shared("The window changed.") }
+            if route.menu, danger(step, on: area) != expected { throw Shared("The menu changed.") }
+            if !real, !route.needsMouse {
+                func watch() throws {
+                    try check(stop)
+                    if takeover.mouse.acts != acts || busy(pointer: false) {
+                        throw Shared("The pointer step was interrupted.")
+                    }
+                }
+                try watch()
+                if route.menu {
+                    if try !Self.pressMenu(route, check: watch) {
+                        try await pointer(step, spot, area, acts, expected, stop)
+                    }
+                } else {
+                    if ![.move, .scroll].contains(step.action) {
+                        try await bringForward(at: spot, stop, watching: watch)
+                        guard Self.window(at: spot) == route.window,
+                              route.end.map({ Self.window(at: $0) == route.window }) ?? true
+                        else { throw Shared("The window changed.") }
+                    }
+                    try await route.send(pointer: drawn, check: watch) {
+                        step.action == .scroll || danger(step, on: area) == expected
+                    }
+                }
+            } else {
+                try await pointer(step, spot, area, acts, expected, stop)
+                if let end = route.end, !stop() { await drawn?.follow(end) }
+            }
             return await Self.menuNote(before, stop) { Self.menu(at: spot) }
         case .press:
-            try await press(step.text ?? "", stop)
+            if let aim, danger(step, on: area) != aim { throw Shared("The key target changed.") }
+            try await press(step.text ?? "", focus ?? Self.destination(), acts, stop)
         case .type:
-            try await type(step.text ?? "", sure, clicks ?? takeover.mouse.clicks, stop)
+            try await type(step.text ?? "", sure ? aim?.effect ?? step.effect : .none, focus ?? Self.destination(), acts, stop)
         case .window:
-            let front = Self.front?.processIdentifier
-            try await waitForMouse(stop, quick: quick)
-            // An app that was just opened may come to the front meanwhile.
-            let after = Self.front?.processIdentifier
-            if after != front, after != slow?.pid {
-                throw Shared("The person went to another app while Avela waited for the mouse, so no window was moved. Look again.")
-            }
+            try ready(acts, quick, stop)
             // Or it would move the window of the app before.
+            if let focus, focus.pid == nil || focus.pid != Self.front?.processIdentifier { throw Shared("The foreground app changed.") }
             if let slow, slow.at.duration(to: .now) < .seconds(10), Self.front?.processIdentifier != slow.pid {
                 throw Trouble("The app that was opened isn't in front yet, so no window was moved. Look again first.")
             }
             slow = nil
-            return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full)
+            return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full, of: focus?.pid)
         case .open, .wait, .password, .screen, .include, .later, .remember, .forget, .chats, .chat, .copy, .reply, .picture, .openChat, .note, .sketch, .arrow, .clear:
             break
         }
@@ -170,106 +192,97 @@ final class Hands: @unchecked Sendable {
             || CGEventSource.buttonState(.hidSystemState, button: .right)
             || NSEvent.pressedMouseButtons & ~3 != 0
     }
-    private struct Yield: Error {}
-    /// The person's mouse came first. The AI goes on from a new picture.
+    /// The person went first. The AI goes on from a new picture.
     struct Shared: LocalizedError {
         let errorDescription: String?
         /// Part of the step was done already.
         let began: Bool
         init(_ words: String, began: Bool = false) { (errorDescription, self.began) = (words, began) }
     }
-    /// Until the person's mouse rests, or for as long as a step would wait.
-    func rest(stop: @escaping @Sendable () -> Bool) async { _ = try? await waitForMouse(stop) }
-
-    @discardableResult
-    private func waitForMouse(_ stop: () -> Bool, since start: Double? = nil, quick: Bool = false) async throws -> (waited: Bool, mouse: Mouse) {
-        let start = start ?? now
-        var waited = false
-        while true {
-            try check(stop)
-            let mouse = takeover.mouse
-            switch mouse.turn(at: now, since: start, held: held, quick: quick && !waited) {
-            case .ready: return (waited, mouse)
-            case .expired: throw Shared("The person is using the mouse, so nothing was done. Look again and try later.")
-            case .wait:
-                waited = true
-                try await pause(0.02, stop)
-            }
-        }
+    func busy(pointer: Bool) -> Bool {
+        takeover.mouse.turn(at: now, held: held, pointer: pointer) == .wait
     }
 
-    private func pointer(_ step: Step, _ point: CGPoint, _ area: CGRect, _ quick: Bool,
-                         _ aim: Aim, _ control: Control?, _ stop: () -> Bool) async throws {
-        let start = now, acts = takeover.mouse.acts
-        var retry = false
-        while true {
-            let (waited, borrowed) = try await waitForMouse(stop, since: start, quick: quick && !retry)
-            func checkPointer() throws {
-                try check(stop)
-                if takeover.mouse.changes != borrowed.changes || held || Mouse.expired(at: now, since: start) { throw Yield() }
-            }
-            do {
-                if waited || retry, !aim.places.isEmpty {
-                    let stale = Shared("The target moved or changed while waiting for the mouse. Nothing was clicked. Look again.")
-                    // Rows that look the same can have changed places.
-                    if takeover.mouse.acts != acts { throw stale }
-                    if let control, control.find(in: await Scan.read(area).controls)?.frame != control.frame { throw stale }
-                    try checkPointer()
-                    guard aim.places.allSatisfy({ $0.window != nil && ($0.role != nil || $0.frame != nil) }),
-                          danger(step, on: area) == aim else { throw stale }
-                }
-                try checkPointer()
-                if step.action == .move {
-                    try await glide(to: point, stop, watching: checkPointer)
-                    return
-                }
-                if step.action != .scroll {
-                    try await bringForward(at: point, stop, watching: checkPointer)
-                }
-                let home = CGEvent(source: nil)?.location
-                try checkPointer()
-                defer {
-                    // Back to where it was, plus the way the person moved it meanwhile. Not in
-                    // the middle of a drag of theirs.
-                    let current = takeover.mouse
-                    if let home, !held { giveBack(CGPoint(x: home.x + current.x - borrowed.x, y: home.y + current.y - borrowed.y)) }
-                }
-                if step.action == .drag {
-                    let end = try needed(Self.point(step.tx, step.ty, on: area))
-                    try await glide(to: point, stop, watching: checkPointer)
-                    try await pause(0.03, stop, watching: checkPointer)
-                    try await drag(from: point, to: end, stop, watching: checkPointer)
-                } else {
-                    mouse(.mouseMoved, point)
-                    // Some controls only take a click after they noticed the pointer.
-                    try await pause(0.008, stop)
-                    try checkPointer()
-                    if step.action == .scroll {
-                        try await scroll(step.dy ?? 0, stop, changes: borrowed.changes)
-                    } else {
-                        let button: CGMouseButton = step.action == .rightClick ? .right : .left
-                        try await click(point, button, count: 1, stop)
-                        if step.action == .doubleClick {
-                            try await pause(0.03, stop)
-                            guard takeover.mouse.changes == borrowed.changes, !held else {
-                                throw Shared("The person used the mouse after the first click. Only one click was done. Look again.", began: true)
-                            }
-                            try await click(point, button, count: 2, stop)
-                        }
+    /// Input can arrive after the session checked.
+    @discardableResult
+    private func ready(_ acts: Int, _ quick: Bool, _ stop: () -> Bool) throws -> Mouse {
+        try check(stop)
+        let mouse = takeover.mouse
+        guard mouse.acts == acts, mouse.turn(at: now, held: held, pointer: !quick) == .ready else {
+            throw Shared("The screen may have changed.")
+        }
+        return mouse
+    }
+
+    private func pointer(_ step: Step, _ point: CGPoint, _ area: CGRect, _ acts: Int, _ expected: Aim, _ stop: () -> Bool) async throws {
+        let borrowed = try ready(acts, false, stop)
+        func checkPointer() throws {
+            try check(stop)
+            if takeover.mouse.changes != borrowed.changes || held { throw Shared("The pointer step didn't finish.") }
+        }
+        try checkPointer()
+        func checkTarget(began: Bool = false) throws {
+            guard danger(step, on: area, at: point) == expected else { throw Shared("The target changed.", began: began) }
+            do { try checkPointer() }
+            catch is Shared where began { throw Shared("Only the first click ran.", began: true) }
+        }
+        if step.action != .scroll && step.action != .move {
+            try await bringForward(at: point, stop, watching: checkPointer)
+        }
+        let home = CGEvent(source: nil)?.location
+        try checkPointer()
+        defer {
+            // Back to where it was, plus the way the person moved it meanwhile. Not in
+            // the middle of a drag of theirs.
+            let current = takeover.mouse
+            if let home, !held { giveBack(CGPoint(x: home.x + current.x - borrowed.x, y: home.y + current.y - borrowed.y)) }
+        }
+        if step.action == .move {
+            try await glide(to: point, stop, watching: checkPointer)
+            return
+        }
+        if step.action == .drag {
+            let end = try needed(Self.point(step.tx, step.ty, on: area))
+            try await glide(to: point, stop, watching: checkPointer)
+            try await pause(0.03, stop, watching: checkPointer)
+            try checkTarget()
+            guard let destination = expected.places.last?.window else { throw Shared("No drop target.") }
+            try await drag(from: point, to: end, destination: destination, stop, watching: checkPointer)
+        } else {
+            mouse(.mouseMoved, point)
+            // Some controls only take a click after they noticed the pointer.
+            try await pause(0.008, stop)
+            try checkTarget()
+            if step.action == .scroll {
+                try await scroll(step.dy ?? 0, stop, changes: borrowed.changes)
+            } else {
+                let button: CGMouseButton = step.action == .rightClick ? .right : .left
+                try await click(point, button, count: 1, stop)
+                if step.action == .doubleClick {
+                    try await pause(0.03, stop)
+                    guard takeover.mouse.changes == borrowed.changes, !held else {
+                        throw Shared("Only the first click ran.", began: true)
                     }
+                    try checkTarget(began: true)
+                    try await click(point, button, count: 2, stop)
                 }
-                return
-            } catch is Yield {
-                retry = true
             }
         }
     }
 
     private func click(_ point: CGPoint, _ button: CGMouseButton, count: Int64, _ stop: () -> Bool) async throws {
         let left = button == .left
+        let up = try release(point, button, count)
         mouse(left ? .leftMouseDown : .rightMouseDown, point, button, count: count)
-        defer { mouse(left ? .leftMouseUp : .rightMouseUp, point, button, count: count) }
+        defer { post(up, []) }
         try await pause(0.014, stop)
+    }
+
+    private func release(_ point: CGPoint, _ button: CGMouseButton, _ count: Int64) throws -> CGEvent {
+        guard let up = CGEvent(mouseEventSource: source, mouseType: button == .left ? .leftMouseUp : .rightMouseUp,
+                               mouseCursorPosition: point, mouseButton: button) else { throw Trouble("Couldn't prepare a mouse release.") }
+        up.setIntegerValueField(.mouseEventClickState, value: count)
+        return up
     }
 
     private func giveBack(_ home: CGPoint) {
@@ -280,7 +293,7 @@ final class Hands: @unchecked Sendable {
     /// The first click in a window that isn't in use only brings it forward, and
     /// the app never hears of it. So bring it forward first.
     private func bringForward(at point: CGPoint, _ stop: () -> Bool, watching: () throws -> Void) async throws {
-        guard let owner = Self.windows(at: point).first?.owner, let front = Self.front, owner != front.processIdentifier,
+        guard let owner = Self.window(at: point)?.owner, let front = Self.front, owner != front.processIdentifier,
               let app = NSRunningApplication(processIdentifier: owner), app.activationPolicy == .regular
         else { return }
         let element = AXUIElementCreateApplication(owner)
@@ -297,12 +310,13 @@ final class Hands: @unchecked Sendable {
         try await pause(0.04, stop, watching: watching)
     }
 
-    private func drag(from start: CGPoint, to end: CGPoint, _ stop: () -> Bool, watching: () throws -> Void) async throws {
+    private func drag(from start: CGPoint, to end: CGPoint, destination: Window, _ stop: () -> Bool, watching: () throws -> Void) async throws {
         func watch() throws {
             if takeover.mouse.interrupted {
-                throw Shared("The person took the mouse, so the drag was released at its start. Look again.")
+                throw Shared("The drag was released at its start.", began: true)
             }
         }
+        let up = try release(start, .left, 1)
         takeover.beginDrag()
         try watching()
         mouse(.leftMouseDown, start, count: 1)
@@ -311,13 +325,17 @@ final class Hands: @unchecked Sendable {
             try await glide(to: end, as: .leftMouseDragged, from: start, stop, watching: watch)
             // Give the target time to notice before letting go.
             try await pause(0.12, stop, watching: watch)
+            guard Self.window(at: end) == destination else { throw Shared("The drop target changed.", began: true) }
+            try check(stop)
+            try watch()
         } catch {
             // Letting go halfway would drop it there. Back at the start, it stays where it was.
             mouse(.leftMouseDragged, start)
-            mouse(.leftMouseUp, start, count: 1)
+            post(up, [])
             throw error
         }
-        mouse(.leftMouseUp, end, count: 1)
+        up.location = end
+        post(up, [])
     }
 
     private func scroll(_ distance: Int, _ stop: () -> Bool, changes: Int? = nil) async throws {
@@ -325,8 +343,8 @@ final class Hands: @unchecked Sendable {
         while left != 0 {
             try check(stop)
             if let changes, changes != takeover.mouse.changes {
-                if left == distance { throw Yield() }
-                throw Shared("The person used the mouse, so scrolling stopped partway. Look again.", began: true)
+                if left == distance { throw Shared("Nothing was scrolled.") }
+                throw Shared("Scrolled partway.", began: true)
             }
             let part = max(-120, min(120, left))
             left -= part
@@ -345,7 +363,28 @@ final class Hands: @unchecked Sendable {
         post(event, flags.union(Keys.extra(code)))
     }
 
-    private func press(_ text: String, _ stop: () -> Bool) async throws {
+    /// Two unnamed fields can look alike. Compare the controls themselves.
+    struct Focus: @unchecked Sendable, Equatable {
+        let pid: pid_t?
+        let field: AXUIElement?
+        func contains(_ point: CGPoint) -> Bool {
+            guard let field, let frame = Scan.frame(field) else { return false }
+            return frame.contains(point)
+        }
+    }
+    static func destination() -> Focus {
+        guard let pid = front?.processIdentifier, pid != getpid() else { return Focus(pid: nil, field: nil) }
+        let field = focus()
+        guard front?.processIdentifier == pid else { return Focus(pid: nil, field: nil) }
+        return Focus(pid: pid, field: field)
+    }
+    private func matches(_ focus: Focus, _ acts: Int, writing: Bool) -> Bool {
+        if let slow, slow.at.duration(to: .now) < .seconds(10), focus.pid != slow.pid { return false }
+        guard takeover.mouse.acts == acts, focus.pid != nil, !writing || focus.field != nil else { return false }
+        return focus == Self.destination() && takeover.mouse.acts == acts && !held
+    }
+
+    private func press(_ text: String, _ focus: Focus, _ acts: Int, _ stop: () -> Bool) async throws {
         var parts = try Steps.shortcut(text).components(separatedBy: "+")
         // "cmd++" splits into cmd and two empty parts.
         if parts.last == "" { parts = parts.dropLast(2) + ["+"] }
@@ -353,7 +392,13 @@ final class Hands: @unchecked Sendable {
         let command = parts.contains("cmd")
         let writes = Keys.named[name] == nil || name == "space"
         // One letter at a time is still typing, and so is pasting.
-        if (writes && !command && !parts.contains("ctrl")) || (command && name == "v") { try refuseSecrets() }
+        let writing = (writes && !command && !parts.contains("ctrl")) || (command && name == "v")
+        func checkKeys() throws {
+            guard matches(focus, acts, writing: writing || name == "return") else { throw Shared("The shortcut wasn't sent. Check the focus.") }
+            try check(stop)
+        }
+        try checkKeys()
+        if writing { try refuseSecrets() }
 
         let code: CGKeyCode
         if let named = Keys.named[name] {
@@ -364,7 +409,7 @@ final class Hands: @unchecked Sendable {
             code = found.code
             if found.shift, !parts.contains("shift") { parts.append("shift") }
         }
-        try check(stop)
+        try checkKeys()
         var flags = CGEventFlags()
         var held: [CGKeyCode] = []
         defer {
@@ -379,7 +424,10 @@ final class Hands: @unchecked Sendable {
             held.append(modifier)
             key(modifier, down: true, flags)
         }
-        if !held.isEmpty { try await pause(0.01, stop) }
+        if !held.isEmpty {
+            try await pause(0.01, stop)
+            try checkKeys()
+        }
         key(code, down: true, flags)
         defer { key(code, down: false, flags) }
         try await pause(0.012, stop)
@@ -407,27 +455,24 @@ final class Hands: @unchecked Sendable {
         return pieces
     }
 
-    private func type(_ text: String, _ sure: Bool, _ clicks: Int, _ stop: () -> Bool) async throws {
+    private func type(_ text: String, _ approved: Step.Effect, _ focus: Focus, _ acts: Int, _ stop: () -> Bool) async throws {
         var sent = 0
         func checkTyping() throws {
             try check(stop)
-            if takeover.mouse.clicks != clicks {
-                throw Shared("The person clicked. Stopped after sending \(sent) of \(text.count) characters. Look again before continuing.")
+            guard matches(focus, acts, writing: true) else {
+                throw Shared("Sent \(sent) of \(text.count) characters. Check the text in the intended field before typing only what is missing.", began: sent > 0)
             }
+            try check(stop)
         }
         try checkTyping()
         try refuseSecrets()
-        var front = Self.front?.processIdentifier
+        var confirmed = false
         for piece in Self.pieces(text) {
             try checkTyping()
-            guard Self.front?.processIdentifier == front else {
-                throw Trouble("Another app came to the front, so the typing stopped partway. Look before going on.")
-            }
             if IsSecureEventInputEnabled() { try refuseSecrets() }
             switch piece {
             case .text(let run):
                 let units = Array(run.utf16)
-                try checkTyping()
                 for down in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else { continue }
                     event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
@@ -436,8 +481,13 @@ final class Hands: @unchecked Sendable {
                 sent += run.count
                 try await pause(0.008, stop)
             case .key(let code):
-                if code == CGKeyCode(kVK_Return), !sure, Self.landing(on: "return") != .none {
-                    throw Trouble("The typing stopped before a Return that would send or confirm something. Press return as a step of its own, so the person is asked first.")
+                if code == CGKeyCode(kVK_Return) {
+                    let landing = Self.landing(on: "return")
+                    let app = Self.effect(typing: "\n", in: Self.front?.bundleIdentifier ?? "")
+                    if confirmed || (landing != .none && landing != approved) || (app != .none && app != approved) {
+                        throw Shared("Sent \(sent) characters. Check the field and request Return separately.", began: sent > 0)
+                    }
+                    confirmed = approved != .none
                 }
                 try checkTyping()
                 key(code, down: true)
@@ -447,7 +497,6 @@ final class Hands: @unchecked Sendable {
                 try await pause(0.035, stop)
                 try checkTyping()
                 try refuseSecrets()
-                front = Self.front?.processIdentifier
             }
         }
     }
@@ -471,27 +520,28 @@ final class Hands: @unchecked Sendable {
     private static var front: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 
     /// Opens a link in the app it belongs to and waits for that app. False without one.
-    func show(_ url: URL, stop: @escaping @Sendable () -> Bool) async throws -> Bool {
+    func show(_ url: URL, since acts: Int, stop: @escaping @Sendable () -> Bool) async throws -> Bool {
         guard NSWorkspace.shared.urlForApplication(toOpen: url) != nil else { return false }
         let setup = NSWorkspace.OpenConfiguration()
         setup.activates = true
-        try await waitForMouse(stop)
+        try ready(acts, false, stop)
         try await front(NSWorkspace.shared.open(url, configuration: setup), stop)
         return true
     }
     /// Waits until it is in front, but not forever.
     private func front(_ app: NSRunningApplication, _ stop: () -> Bool) async throws {
+        try check(stop)
         slow = (app.processIdentifier, .now)
         for _ in 0..<100 where Self.front?.processIdentifier != app.processIdentifier { try await pause(0.03, stop) }
         slow = Self.front?.processIdentifier == app.processIdentifier ? nil : (app.processIdentifier, .now)
     }
-    /// `quick` is one that the person has just said themselves. That doesn't wait for the mouse.
-    private func open(_ text: String, _ quick: Bool, _ stop: () -> Bool) async throws -> String? {
+    /// A spoken command ignores motion alone.
+    private func open(_ text: String, _ quick: Bool, _ acts: Int, _ stop: () -> Bool) async throws -> String? {
         let setup = NSWorkspace.OpenConfiguration()
         setup.activates = true
         if text.contains("/") || text.contains(":") {
             guard let url = Steps.web(text) else { throw Trouble("Only apps and https addresses can be opened.") }
-            try await waitForMouse(stop, quick: quick)
+            try ready(acts, quick, stop)
             try await front(NSWorkspace.shared.open(url, configuration: setup), stop)
             return "Opened \(url.host() ?? "the page") in the browser."
         }
@@ -513,7 +563,7 @@ final class Hands: @unchecked Sendable {
         }
         // Opening it again would put it away, like a click in the Dock.
         if url.standardizedFileURL == Bundle.main.bundleURL.standardizedFileURL { return "That is you. You are open already." }
-        try await waitForMouse(stop, quick: quick)
+        try ready(acts, quick, stop)
         let app = try await NSWorkspace.shared.openApplication(at: url, configuration: setup)
         // Keys sent before it's in front would go to the app that was there.
         try await front(app, stop)
@@ -563,54 +613,58 @@ final class Hands: @unchecked Sendable {
 
     /// The app under a point doesn't answer, so nobody knows what a click would do.
     func silent(at point: CGPoint) -> Bool {
-        guard Self.allowed, let owner = Self.windows(at: point).first?.owner else { return false }
+        guard Self.allowed, let owner = Self.window(at: point)?.owner else { return false }
         let app = AXUIElementCreateApplication(owner)
         AXUIElementSetMessagingTimeout(app, 0.6)
         var hit: AXUIElement?
         return AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .cannotComplete
     }
-    fileprivate struct Window: Equatable, Sendable {
+    struct Window: Equatable, Sendable {
         let owner: pid_t, id: CGWindowID, frame: CGRect
+        var desktop = false, menu = false
     }
     fileprivate struct Place: Equatable, Sendable {
         let window: Window?
         let role: String?, name: String?, frame: CGRect?
     }
     private func place(at point: CGPoint) -> Place {
-        let windows = Self.windows(at: point)
-        var frame: CGRect?
-        let hit = target(at: point, windows: windows) { frame = Scan.frame($0) }
-        return Place(window: windows.first, role: hit?.role, name: hit?.name, frame: frame)
+        let window = Self.window(at: point)
+        let hit = Self.hit(at: point, in: window)
+        let control = hit.flatMap(Self.control)
+        return Place(window: window, role: control?.role, name: control?.name, frame: hit.flatMap { Scan.frame($0) })
     }
 
-    /// The control under a point. The role is the accessibility one, such as
-    /// AXButton. Values are never read, because they can be private.
+    /// The control under a point. Values are never read, because they can be private.
     func target(at point: CGPoint) -> (role: String, name: String)? {
-        target(at: point, windows: Self.windows(at: point)) { _ in }
+        Self.hit(at: point, in: Self.window(at: point)).flatMap(Self.control)
     }
-    private func target(at point: CGPoint, windows: [Window], found: (AXUIElement) -> Void) -> (role: String, name: String)? {
-        guard Self.allowed else { return nil }
-        for window in windows.prefix(4) {
-            let owner = window.owner
-            let app = AXUIElementCreateApplication(owner)
-            AXUIElementSetMessagingTimeout(app, 0.25)
-            var hit: AXUIElement?
-            switch AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) {
-            case .success:
-                guard let hit else { continue }
-                // Some apps keep an empty window over everything, like the Dock.
-                let role = Self.string(hit, kAXRoleAttribute)
-                if role == kAXApplicationRole || role == kAXWindowRole, Self.name(hit).isEmpty { continue }
-                found(hit)
-                return Self.control(hit)
-            case .cannotComplete:
-                // The app on top is busy. What's below it isn't what a click would reach.
-                return nil
-            default:
-                continue
+
+    private static func hit(at point: CGPoint, in window: Window?, timeout: Float = 0.25) -> AXUIElement? {
+        guard allowed, let window else { return nil }
+        let app = AXUIElementCreateApplication(window.owner)
+        AXUIElementSetMessagingTimeout(app, timeout)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit) == .success else { return nil }
+        return hit
+    }
+
+    private static let menuRoles = ["AXMenuItem", "AXMenuBarItem", "AXDockItem"]
+    private static func pressMenu(_ route: Direct, check: () throws -> Void) throws -> Bool {
+        var hit = hit(at: route.point, in: route.window, timeout: 0.15)
+        for _ in 0..<5 {
+            guard let item = hit else { break }
+            AXUIElementSetMessagingTimeout(item, 0.15)
+            if menuRoles.contains(string(item, kAXRoleAttribute) ?? "") {
+                guard window(at: route.point) == route.window else { throw Shared("The menu changed.") }
+                try check()
+                let action = route.action == .rightClick ? kAXShowMenuAction : kAXPressAction
+                let result = AXUIElementPerformAction(item, action as CFString)
+                // An open menu can hold the reply until it closes.
+                return result == .success || result == .cannotComplete
             }
+            hit = element(item, kAXParentAttribute)
         }
-        return nil
+        return false
     }
 
     /// Something that opens a menu, and whether that is open. A second click closes it, and
@@ -618,24 +672,13 @@ final class Hands: @unchecked Sendable {
     static let isOpen = "is open now"
     struct Menu: Equatable, Sendable { let name: String, open: Bool }
     static func menu(at point: CGPoint) -> Menu? {
-        guard allowed else { return nil }
-        for window in windows(at: point).prefix(4) {
-            let owner = window.owner
-            let app = AXUIElementCreateApplication(owner)
-            AXUIElementSetMessagingTimeout(app, 0.1)
-            var hit: AXUIElement?
-            let answer = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
-            // The app on top is busy. What's below it isn't what the click reaches.
-            if answer == .cannotComplete { return nil }
-            guard answer == .success, let first = hit else { continue }
-            // Some apps keep an empty window over everything.
-            if [kAXApplicationRole, kAXWindowRole].contains(string(first, kAXRoleAttribute)), name(first).isEmpty { continue }
-            for _ in 0..<3 {
-                guard let here = hit else { return nil }
-                if value(here, "AXHasPopup") as? Bool == true, let open = value(here, kAXExpandedAttribute) as? Bool { return Menu(name: name(here), open: open) }
-                hit = element(here, kAXParentAttribute)
+        var hit = hit(at: point, in: window(at: point), timeout: 0.1)
+        for _ in 0..<3 {
+            guard let here = hit else { return nil }
+            if value(here, "AXHasPopup") as? Bool == true, let open = value(here, kAXExpandedAttribute) as? Bool {
+                return Menu(name: name(here), open: open)
             }
-            return nil
+            hit = element(here, kAXParentAttribute)
         }
         return nil
     }
@@ -657,26 +700,41 @@ final class Hands: @unchecked Sendable {
         return before.open ? nil : "\(name) didn't open. Look at the picture before clicking it again."
     }
 
-    /// Apps with a window at a point, from front to back. Asking the whole system
-    /// instead would run AppKit on this thread when one of our own windows is there.
-    private static func windows(at point: CGPoint) -> [Window] {
-        let list = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
-        var found: [Window] = []
+    static func window(at point: CGPoint) -> Window? {
+        // Window bounds alone include overlays that ignore clicks.
+        @MainActor func hit() -> Int {
+            guard let top = NSScreen.screens.first?.frame.maxY else { return 0 }
+            let location = CGPoint(x: point.x, y: top - point.y)
+            var id = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: 0)
+            var skipped = Set<Int>()
+            while id > 0, let own = NSApp?.window(withWindowNumber: id) {
+                guard own.ignoresMouseEvents, skipped.insert(id).inserted else { return 0 }
+                id = NSWindow.windowNumber(at: location, belowWindowWithWindowNumber: id)
+            }
+            return id
+        }
+        let number = Thread.isMainThread ? MainActor.assumeIsolated { hit() } : DispatchQueue.main.sync { hit() }
+        guard number > 0, number <= Int(UInt32.max) else { return nil }
+        let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(number)) as? [[String: Any]] ?? []
         for window in list {
             guard var owner = window[kCGWindowOwnerPID as String] as? pid_t, owner != getpid(),
                   (window[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let bounds = window[kCGWindowBounds as String] as? NSDictionary,
-                  let id = window[kCGWindowNumber as String] as? CGWindowID,
+                  let id = window[kCGWindowNumber as String] as? CGWindowID, Int(id) == number,
                   let frame = CGRect(dictionaryRepresentation: bounds), frame.contains(point)
             else { continue }
             // The menu bar's window belongs to the system, but its items to the app in front.
-            if window[kCGWindowOwnerName as String] as? String == "Window Server" {
+            let bar = window[kCGWindowOwnerName as String] as? String == "Window Server"
+            let layer = window[kCGWindowLayer as String] as? Int ?? 0
+            if bar {
+                guard layer == CGWindowLevelForKey(.mainMenuWindow) else { continue }
                 guard let front, front.processIdentifier != getpid() else { continue }
                 owner = front.processIdentifier
             }
-            if !found.contains(where: { $0.owner == owner }) { found.append(Window(owner: owner, id: id, frame: frame)) }
+            return Window(owner: owner, id: id, frame: frame, desktop: layer < 0,
+                          menu: bar || layer == CGWindowLevelForKey(.popUpMenuWindow))
         }
-        return found
+        return nil
     }
 
     private static let pressable: Set<String> = [
@@ -699,6 +757,7 @@ final class Hands: @unchecked Sendable {
             guard let role = string(element, kAXRoleAttribute), !containers.contains(role) else { break }
             let name = name(element)
             if writable.contains(role) { return (role, name) }
+            if menuRoles.contains(role) { return (role, name.isEmpty ? named?.name ?? "" : name) }
             if pressable.contains(role), !name.isEmpty { return (role, name) }
             if named == nil, !name.isEmpty { named = (role, name) }
             guard let parent = Self.element(element, kAXParentAttribute) else { break }
@@ -731,15 +790,20 @@ final class Hands: @unchecked Sendable {
     struct Aim: Equatable, Sendable {
         let effect: Step.Effect
         fileprivate let places: [Place]
+        var route: Direct?
         var unknown: Bool { places.first?.role == nil }
     }
 
     /// Keep the same hit for the safety check and for comparison after a wait.
-    func danger(_ step: Step, on area: CGRect) -> Aim {
-        let app = Self.front?.bundleIdentifier ?? ""
+    func danger(_ step: Step, on area: CGRect, at spot: CGPoint? = nil) -> Aim {
+        let frontApp = Self.front?.bundleIdentifier ?? ""
         var found = Step.Effect.none
         var places: [Place] = []
         switch step.action {
+        case .move, .scroll:
+            if let point = spot ?? Self.point(step.x, step.y, on: area) {
+                places.append(Place(window: Self.window(at: point), role: nil, name: nil, frame: nil))
+            }
         case .click, .doubleClick, .rightClick, .drag:
             if let point = Self.point(step.x, step.y, on: area) {
                 let hit = place(at: point)
@@ -747,6 +811,8 @@ final class Hands: @unchecked Sendable {
                 if [.click, .doubleClick].contains(step.action), let role = hit.role, let name = hit.name,
                    !Self.writable.contains(role) {
                     found = Self.effect(named: name)
+                    if found == .none, ["anyone with the link", "commenter", "editor", "viewer"].contains(name.lowercased()),
+                       Self.menuRoles.contains(role) || role == "AXRadioButton" { found = .agree }
                 }
             }
             if step.action == .drag, let end = Self.point(step.tx, step.ty, on: area) {
@@ -757,10 +823,13 @@ final class Hands: @unchecked Sendable {
                 }
             }
         case .press:
-            found = Self.effect(pressing: step.text ?? "", in: app)
-            if found == .none, let keys = try? Steps.shortcut(step.text ?? "") { found = Self.landing(on: keys) }
+            found = Self.effect(pressing: step.text ?? "", in: frontApp)
+            if let keys = try? Steps.shortcut(step.text ?? "") { found = Self.stronger(found, Self.landing(on: keys)) }
         case .type:
-            found = Self.effect(typing: step.text ?? "", in: app)
+            found = Self.effect(typing: step.text ?? "", in: frontApp)
+            if step.text?.contains(where: \.isNewline) == true {
+                found = Self.stronger(found, Self.landing(on: "return"))
+            }
         default:
             break
         }
@@ -768,7 +837,17 @@ final class Hands: @unchecked Sendable {
         if found == .none, step.effect == .delete, Self.erases(step), let role = Self.focused()?.role, Self.writable.contains(role) {
             return Aim(effect: .none, places: places)
         }
-        return Aim(effect: Self.stronger(step.effect, found), places: places)
+        var aim = Aim(effect: Self.stronger(step.effect, found), places: places)
+        guard let first = places.first, let window = first.window,
+              let point = spot ?? Self.point(step.x, step.y, on: area) else { return aim }
+        let app = NSRunningApplication(processIdentifier: window.owner)?.bundleIdentifier ?? "pid-\(window.owner)"
+        let menu = [.click, .doubleClick, .rightClick].contains(step.action)
+            && (window.menu || app == "com.apple.dock" || Self.menuRoles.contains(first.role ?? ""))
+        let end = step.action == .drag ? Self.point(step.tx, step.ty, on: area) : nil
+        let drag = step.action == .drag && (end == nil || !Direct.canDrag(window, to: places.last?.window, app: app, effect: aim.effect))
+        aim.route = Direct(window: window, action: step.action, point: point, end: end, distance: step.dy ?? 0, app: app, menu: menu,
+                           needsMouse: drag || (!menu && !Direct.available))
+        return aim
     }
     /// Keys that take out text where the cursor is.
     static func erases(_ step: Step) -> Bool {
@@ -776,31 +855,17 @@ final class Hands: @unchecked Sendable {
         guard step.action == .press, let keys = try? Steps.shortcut(step.text ?? "") else { return false }
         return keys == "cmd+x" || ["delete", "forwarddelete"].contains(keys.split(separator: "+").last.map(String.init) ?? "")
     }
-    /// Whether what a click or key reaches is in a dialog, such as “Delete this link?”.
-    static func inDialog(_ point: CGPoint?) -> Bool {
-        guard allowed else { return false }
-        var here: AXUIElement?
-        if let point {
-            for window in windows(at: point).prefix(4) {
-                let owner = window.owner
-                let app = AXUIElementCreateApplication(owner)
-                AXUIElementSetMessagingTimeout(app, 0.1)
-                var hit: AXUIElement?
-                let answer = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
-                if answer == .cannotComplete { return false }
-                guard answer == .success, let hit else { continue }
-                // Some apps keep an empty window over everything.
-                if [kAXApplicationRole, kAXWindowRole].contains(string(hit, kAXRoleAttribute)), name(hit).isEmpty { continue }
-                here = hit
-                break
-            }
-        } else { here = focus() }
-        for _ in 0..<25 {
-            guard let now = here else { return false }
-            if string(now, kAXRoleAttribute) == kAXSheetRole || ["AXDialog", "AXApplicationDialog", "AXApplicationAlertDialog"].contains(string(now, kAXSubroleAttribute)) { return true }
-            here = element(now, kAXParentAttribute)
-        }
-        return false
+    /// Some browsers expose the address of the active tab.
+    static func document(at point: CGPoint? = nil) -> URL? {
+        let target = point.flatMap { window(at: $0) }
+        guard let pid = target?.owner ?? front?.processIdentifier else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        let hitWindow = point.flatMap { hit(at: $0, in: target) }.flatMap { element($0, kAXWindowAttribute) }
+        guard let window = point == nil ? element(app, kAXFocusedWindowAttribute) : hitWindow,
+              let address = string(window, kAXDocumentAttribute), let url = URL(string: address),
+              ["https", "http"].contains(url.scheme) else { return nil }
+        return url
     }
 
     /// The control with the keyboard, which is what a key is about to reach.
@@ -1009,13 +1074,15 @@ enum Keys {
 
 /// Only the person's motion counts. Small deltas can add up to a slow move.
 struct Mouse {
-    enum Turn { case ready, wait, expired }
+    enum Turn { case ready, wait }
+    private var typed = -Double.infinity, used = -Double.infinity
     private var last = -Double.infinity
     private var dx = 0.0, dy = 0.0
     private var dragX = 0.0, dragY = 0.0
     private(set) var changes = 0, clicks = 0
-    /// Clicks and scrolls, but not moves.
+    /// Keys, clicks and scrolls, but not moves.
     private(set) var acts = 0
+    private(set) var approval: Int?
     /// All of the way since the start.
     private(set) var x = 0.0, y = 0.0
     private(set) var interrupted = false
@@ -1040,9 +1107,19 @@ struct Mouse {
         }
     }
 
-    mutating func activity(at time: Double, click: Bool = false) {
+    mutating func key(at time: Double, tab: Bool = false) {
         guard time > answered else { return }
-        last = time
+        approval = tab ? acts : nil
+        typed = time
+        changes &+= 1
+        acts &+= 1
+        interrupted = true
+    }
+
+    mutating func activity(at time: Double, click: Bool = false, up: Bool = false) {
+        guard time > answered else { return }
+        if !up { approval = click ? acts : nil }
+        used = time
         changes &+= 1
         acts &+= 1
         if click {
@@ -1054,6 +1131,8 @@ struct Mouse {
     mutating func answer(at time: Double) {
         answered = time
         last = -.infinity
+        used = -.infinity
+        typed = -.infinity
         dx = 0
         dy = 0
     }
@@ -1064,11 +1143,11 @@ struct Mouse {
         interrupted = false
     }
 
-    static func expired(at time: Double, since start: Double) -> Bool { time >= start + 8 }
+    func typing(at time: Double) -> Bool { time < typed + 1.5 }
 
-    func turn(at time: Double, since start: Double, held: Bool, quick: Bool = false) -> Turn {
-        if Self.expired(at: time, since: start) { return .expired }
-        return held || (!quick && time < last + 0.6) ? .wait : .ready
+    func turn(at time: Double, held: Bool, pointer: Bool = true) -> Turn {
+        if held || typing(at: time) || time < used + 0.6 { return .wait }
+        return pointer && time < last + 0.6 ? .wait : .ready
     }
 }
 
@@ -1084,8 +1163,12 @@ final class Takeover: @unchecked Sendable {
     func beginDrag() {
         lock.withLock { state.beginDrag() }
     }
-    func answer() {
-        lock.withLock { state.answer(at: ProcessInfo.processInfo.systemUptime) }
+    func answer(since input: Int) -> Int {
+        lock.withLock {
+            guard state.approval == input else { return input }
+            state.answer(at: ProcessInfo.processInfo.systemUptime)
+            return state.acts
+        }
     }
     private var tap: CFMachPort?
     private var loop: CFRunLoop?
@@ -1133,19 +1216,19 @@ final class Takeover: @unchecked Sendable {
         )
         guard let port, let source = CFMachPortCreateRunLoopSource(nil, port, 0) else { return false }
         tap = port
-        let ready = DispatchSemaphore(value: 0)
         // The thread keeps self alive for as long as the tap can call it.
         let thread = Thread {
+            self.lock.lock()
+            guard self.tap === port else { self.lock.unlock(); return }
             self.loop = CFRunLoopGetCurrent()
             CFRunLoopAddSource(CFRunLoopGetCurrent(), source, .commonModes)
-            ready.signal()
+            self.lock.unlock()
             CFRunLoopRun()
             withExtendedLifetime(self) {}
         }
         thread.name = "Avela takeover"
         thread.qualityOfService = .userInteractive
         thread.start()
-        ready.wait()
         return true
     }
     private func watch() {
@@ -1180,7 +1263,7 @@ final class Takeover: @unchecked Sendable {
             lock.withLock { state.move(x, y, at: time) }
             return
         case .scrollWheel, .leftMouseUp, .rightMouseUp, .otherMouseUp:
-            lock.withLock { state.activity(at: time) }
+            lock.withLock { state.activity(at: time, up: type != .scrollWheel) }
             return
         default: break
         }
@@ -1193,13 +1276,19 @@ final class Takeover: @unchecked Sendable {
     }
     /// `key` is nil for a click. `again` is a key that's still held.
     func saw(key: Int64?, again: Bool = false, mark: Int64 = 0, at time: Double) {
-        guard mark != Hands.mark, !again else { return }
+        guard mark != Hands.mark else { return }
         if time <= mouse.answered, key != Int64(kVK_Escape) { return }
-        if key == nil { lock.withLock { state.activity(at: time, click: true) } }
+        lock.withLock {
+            if key == nil { state.activity(at: time, click: true) } else { state.key(at: time, tab: key == Int64(kVK_Tab)) }
+        }
+        if again { return }
         onPerson?(key == nil ? .click : key == Int64(kVK_Escape) ? .escape : key == Int64(kVK_Tab) ? .tab : .key)
-        guard key == Int64(kVK_Escape) else { return lastEscape = -.infinity }
-        let twice = time - lastEscape <= 1
-        lastEscape = twice ? -.infinity : time
+        let twice = lock.withLock {
+            let escape = key == Int64(kVK_Escape)
+            let twice = escape && time >= lastEscape && time - lastEscape <= 1
+            lastEscape = escape && !twice ? time : -.infinity
+            return twice
+        }
         if twice { onEscapeTwice?() }
     }
 }

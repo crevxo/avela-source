@@ -19,12 +19,14 @@ final class Agent {
     var heard = ""
     var draft = ""
     var signingIn = false
+    var waiting = false
     /// Something only the person can decide, before it happens.
     struct Question: Identifiable {
         let id = UUID()
         /// “Tab to send”
         let words: String
-        /// Paying and deleting can't be said. A voice could be misheard.
+        /// Keep page labels out of voice approval matching.
+        var scope = ""
         let keyOnly: Bool
         let answer: (Bool) -> Void
     }
@@ -52,7 +54,8 @@ final class Agent {
 
     var working: Bool { phase != .idle }
     var label: String {
-        switch phase {
+        if waiting { return "Waiting for you" }
+        return switch phase {
         case .idle: ""
         case .connecting: "Connecting…"
         case .listening: "Listening"

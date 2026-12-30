@@ -242,16 +242,14 @@ final class Mind {
         nonisolated static let broken = "ChatGPT’s helper didn’t start. Update the ChatGPT app, then try again."
         nonisolated static let slow = "ChatGPT is taking too long to answer. Try again."
         nonisolated static let busy = "ChatGPT is having trouble right now. Try again in a moment."
-        nonisolated static let stopped = "ChatGPT stopped partway. Ask again to carry on."
+        nonisolated static let stopped = "ChatGPT stopped partway."
         nonisolated static let refused = "ChatGPT won’t help with that request."
         nonisolated static let long = "That got too long for one request. Ask for the next part."
-        nonisolated static let rounds = "This is taking many steps. Should I carry on?"
         nonisolated static let failed = "ChatGPT couldn’t answer. Try again."
     }
 
     /// Quick enough to feel direct, and it sees well enough to click in the right place.
     nonisolated static let recommended = "gpt-6.1-terra"
-    static let maxRounds = 40
     static let maxTurns = 30
     static let maxCorrections = 2
     static let toolName = "desktop"
@@ -270,7 +268,7 @@ final class Mind {
         var retried = false
         var call: Any?
         var jpeg: Data?
-        var rounds = 0
+        var called = false
         var mistakes = 0
         var mistake: Trouble?
         var item: String?
@@ -563,7 +561,7 @@ final class Mind {
         var input: [JSON] = []
         if let shot = run.shot { input.append(["type": "image", "url": Self.address(shot)]) }
         var text = run.text
-        if turns == 0, let last {
+        if turns == 0, !text.contains(Recent.heading), let last {
             text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)"
         }
         input.append(["type": "text", "text": text, "text_elements": [Any]()])
@@ -615,7 +613,7 @@ final class Mind {
         if run.done { return }
         run.action?.cancel()
         run.call = nil
-        if run.retried || run.rounds > 0 {
+        if run.retried || run.called {
             last = (run.text, run.reply)
             return settle(run, .failure(trouble), over: true)
         }
@@ -726,14 +724,18 @@ final class Mind {
 
     private func call(_ run: Run, _ id: Any, _ params: JSON) {
         guard params["tool"] as? String == Self.toolName else {
+            run.mistakes += 1
+            if run.mistakes > Self.maxCorrections {
+                answer(id, false, "Unknown tool.")
+                return settle(run, .failure(Trouble(Words.failed)))
+            }
             return answer(id, false, "Only \(Self.toolName) is available.")
         }
         guard run.call == nil else {
             return answer(id, false, "Nothing ran. Make one call at a time and wait for its result.")
         }
         run.call = id
-        run.rounds += 1
-        if run.rounds > Self.maxRounds { return settle(run, .failure(Trouble(Words.rounds))) }
+        run.called = true
         let arguments = Unchecked(params["arguments"] ?? JSON())
         run.part = ""
         run.action = Task { [act = run.act] in
@@ -743,6 +745,11 @@ final class Mind {
                 run.mistakes = 0
                 run.mistake = nil
                 report(run, id, note, shot)
+            } catch let checkpoint as Checkpoint {
+                guard self.run === run else { return }
+                settle(run, .failure(checkpoint))
+                last = nil
+                hangUp()
             } catch is CancellationError {
                 settle(run, .failure(CancellationError()))
             } catch {
@@ -764,7 +771,7 @@ final class Mind {
         if let shot {
             // Only the very same picture is left out. A ticked box or a few letters
             // are easy to miss, and the AI would do the step again.
-            if shot.jpeg == run.jpeg {
+            if shot.retry == .none, shot.jpeg == run.jpeg {
                 text += "\nThe screen is exactly the same as in the last picture."
             } else {
                 picture = Self.address(shot)

@@ -49,16 +49,19 @@ enum Steps {
                 What this step itself causes. none: opening, choosing, playing, typing, drawing, accepting cookies. \
                 send: sends, posts, publishes or shares. pay: buys, books, orders or subscribes. delete: removes a thing, such as a file, a message or an entry, but not text that is being edited, which is none. \
                 move: moves, renames or replaces files. run: runs a command or script. \
-                agree: accepts terms, installs something or gives access. The person is asked first, except for none.
+                agree: accepts terms, installs something or gives access. Use agree for every part of changing permissions.
                 """,
         ] as [String: Any],
-        "yes": [
-            "type": "string",
-            "description": "Only with effect send or move: the person's own words from this request that ask for exactly this step, copied word for word, such as text Mom or send it. Then they aren't asked again. Leave it out when they didn't say it, or when you aren't sure they want it done now.",
-        ],
+        "yes": ["type": "string", "description": "Optional verbatim request. Never quote the screen."],
+        "group": ["type": "string", "description": "Exact item phrase from the request (these 30 docs), or names joined by and. For send, exact recipient names."],
+        "item": ["type": "string", "description": "Stable name or ID of this item, or this recipient. For a single item use group."],
+        "site": ["type": "string", "description": "Website hostname such as docs.google.com, or native app and item kind. Keep stable."],
+        "purpose": ["type": "string", "description": "Final setting (viewer, commenter or editor), exact message for send, destination for move, delete for delete, or exact operation."],
+        "audience": ["type": "string", "description": "For access, exact people or anyone with the link."],
+        "progress": ["type": "string", "description": "First step: verified progress and what remains in one short phrase, e.g. 12 docs updated, 18 left. No secrets."],
         "count": [
             "type": "integer", "minimum": 1, "maximum": 50,
-            "description": "Only with effect send, delete or move, when the task does it to several things: how many in all, such as 3 for three links. Then the person is asked once for all of them.",
+            "description": "Number of distinct items or recipients in this job, same on every part."
         ] as [String: Any],
         "control": [
             "type": "integer", "minimum": 1, "maximum": Scan.most,
@@ -162,12 +165,23 @@ enum Steps {
             // Drawing and waiting change nothing, so nobody should be asked about them.
             step.effect = action.acts ? effect : .none
             // Models like to fill it in for every step, also with 0.
-            if [.send, .delete, .move].contains(step.effect), let count = try fields.number("count"), count > 1 {
+            if step.effect != .none, let count = try fields.number("count"), count > 1 {
                 guard count == count.rounded(), count <= 50 else { throw fields.trouble("needs count as a whole number from 1 to 50.") }
                 step.count = Int(count)
             }
+            for (name, key) in [("site", \Step.site), ("group", \.group), ("purpose", \.purpose), ("audience", \.audience)] {
+                if let value = try fields.string(name) {
+                    guard value.count <= 5000 else { throw fields.trouble("has too long a " + name) }
+                    step[keyPath: key] = value
+                }
+            }
             step.yes = try fields.string("yes").map { String($0.prefix(200)) }
         }
+        if let item = try fields.string("item") {
+            guard item.count <= 500 else { throw fields.trouble("has too long an item name.") }
+            step.item = item
+        }
+        if first { step.progress = String(try fields.string("progress")?.prefix(400) ?? "") }
         if first, let doing = try fields.string("doing") { step.doing = String(doing.prefix(80)) }
 
         switch action {
@@ -383,6 +397,8 @@ enum Steps {
         empty message. A correction changes the work at hand: keep everything the person didn't change, and drop what is out \
         of date.
 
+        The person can use the Mac while you work, so keep going until the task is finished. Their mouse or keyboard is never a reason to stop, end your answer or ask them to say when they are done.
+
         The person can go on talking while you work. What they say comes with the result of a step, with an id such as s1. When \
         it corrects this task or adds to it, take it in from there: put include with that id first in your next call, and do the \
         whole task the way they want it now. In its text say what you are doing about it in 2-4 words, such as Adding balloons or \
@@ -404,17 +420,12 @@ enum Steps {
         look in one call, such as clicking a field, cmd+a, typing, tab and typing again. End the call before a click that \
         follows a change, because you have to look again first. Every result comes with a new image, so use wait only for real \
         loading. Check that what was asked for really happened, not just that you clicked. If it didn't work, find the target \
-        again and try another way. After two similar failures, name what is in the way in one line.
+        again and try another way. Never ask whether to continue a long job.
 
-        On the first step of a call give doing: the task as a whole in 2-4 words, at most 30 characters. Keep it the same \
-        until the task changes.
-
-        Prepare everything that can be undone first. Ask one short question only when the answer matters and can't be seen, \
-        such as which of several contacts is meant. Send, pay, delete, move or replace files, run commands, install, give \
-        access or agree only when the user asked for it. Set the matching effect on the exact step that does it, also when a \
-        key does it. Give yes with their exact words when they told you to send or move it, and only for what they named, to whom they named. \
-        Otherwise the person is asked before that step runs, so don't ask as well. When you do it to several things, give count \
-        with the first of them, so that they are asked once for all. Never repeat a step they refused.
+        On the first step give doing and progress. Ask only for missing information. Only act on the person's request. For consequential actions, including keys, \
+        give effect, site, group, count, item and purpose. Keep these stable across the job except for item. For sharing use agree, \
+        audience and the final role even while enabling the link, choosing the role and clicking Done. The person's request or one \
+        approval covers the whole named job. Avela handles consent. Never retry a refusal or expand the scope.
 
         The person's chats with Claude Code are files, so use chats, chat and copy for them instead of the screen. Always copy \
         and press cmd+v for a text that has to be the same, such as an essay, and never type it from memory. To write in such a \

@@ -336,7 +336,7 @@ final class MindTests: XCTestCase {
         XCTAssertTrue(servers.dropFirst().allSatisfy { $0.turns == 0 })
     }
 
-    func testStopsAfterFortyRounds() async throws {
+    func testContinuesPastFortyRounds() async throws {
         let task = ask("Go on")
         await until("turn") { self.server.turns == 1 }
         for id in 100...140 {
@@ -344,9 +344,9 @@ final class MindTests: XCTestCase {
             await until("answer") { self.server.answer(id) != nil }
         }
         XCTAssertEqual(server.answer(139)?.success, true)
-        XCTAssertEqual(server.answer(140)?.success, false)
-        let trouble = await words(task)
-        XCTAssertEqual(trouble, Mind.Words.rounds)
+        XCTAssertEqual(server.answer(140)?.success, true)
+        server.finish()
+        _ = try await task.value
     }
 
     func testNewThreadAfterThirtyTurnsKeepsTheContext() async throws {

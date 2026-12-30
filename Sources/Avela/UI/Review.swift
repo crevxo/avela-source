@@ -102,7 +102,8 @@ struct ReviewView: View {
                     .frame(width: 15, height: 15)
                     .padding(.leading, 5)
                     .accessibilityHidden(true)
-                    Text(words).font(.system(size: 14, weight: .medium)).fixedSize().lightsUp(from: 0.88)
+                    Text(words).font(.system(size: 14, weight: .medium))
+                        .frame(maxWidth: 520).fixedSize(horizontal: false, vertical: true).lightsUp(from: 0.88)
                 }
                 .contentShape(.rect)
             }
@@ -119,8 +120,9 @@ struct ReviewView: View {
         .foregroundStyle(.white)
         .padding(.leading, 6)
         .padding(.trailing, 6)
-        .frame(height: 32)
-        .background(Color(red: 0.02, green: 0.02, blue: 0.027), in: .capsule)
+        .padding(.vertical, 6)
+        .frame(minHeight: 32)
+        .background(Color(red: 0.02, green: 0.02, blue: 0.027), in: RoundedRectangle(cornerRadius: 16))
         .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.7))
         .shadow(color: .black.opacity(0.3), radius: 6, y: 2)
         .padding(12)

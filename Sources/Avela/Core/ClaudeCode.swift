@@ -289,8 +289,8 @@ final class ClaudeCode: Thinker {
         var text = text
         if cut { text = "(The person cut off what came before this, so it may not be done.)\n\n" + text }
         cut = false
-        if asked == 0, let last { text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)" }
-        var picture = shot, seen = shot?.jpeg, rounds = 0, mistakes = 0
+        if asked == 0, !text.contains(Recent.heading), let last { text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)" }
+        var picture = shot, seen = shot?.jpeg, mistakes = 0
         asked += 1
         do {
             while true {
@@ -301,15 +301,13 @@ final class ClaudeCode: Thinker {
                     last = (words, reply)
                     return reply
                 }
-                rounds += 1
-                if rounds > Mind.maxRounds { throw Trouble(Mind.Words.rounds) }
                 picture = nil
                 do {
                     let (note, shot) = try await act(steps)
                     mistakes = 0
                     text = note.isEmpty ? "Done." : note
-                    if let shot, shot.jpeg == seen { text += "\nThe screen is exactly the same as in the last picture." } else if let shot { (picture, seen) = (shot, shot.jpeg) }
-                } catch is CancellationError { throw CancellationError() } catch {
+                    if let shot, shot.retry == .none, shot.jpeg == seen { text += "\nThe screen is exactly the same as in the last picture." } else if let shot { (picture, seen) = (shot, shot.jpeg) }
+                } catch let checkpoint as Checkpoint { throw checkpoint } catch is CancellationError { throw CancellationError() } catch {
                     mistakes += 1
                     if mistakes > Mind.maxCorrections { throw error }
                     text = error.localizedDescription
@@ -318,7 +316,7 @@ final class ClaudeCode: Thinker {
             }
         } catch {
             guard me == request else { throw error }
-            last = (words, "(stopped)")
+            last = error is Checkpoint ? nil : (words, "(stopped)")
             if error is CancellationError { cut = true } else if life == mine { hangUp(CancellationError()) }
             throw error
         }

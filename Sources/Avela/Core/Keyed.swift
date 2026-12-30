@@ -99,10 +99,10 @@ final class Keyed: Thinker {
         if asked >= Mind.maxTurns || pictures >= Self.maxPictures { (talk, asked, pictures) = ([], 0, 0) }
         let request = text
         var text = text
-        if talk.isEmpty, let last { text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)" }
+        if talk.isEmpty, !text.contains(Recent.heading), let last { text = "Before this, the person asked: “\(last.asked)”. Your last words were: “\(last.answered)”.\n\nNow they ask: \(text)" }
         // Joined to the rest only once it has ended well, so that no call is left without its result.
         var talk = talk + [["role": "user", "content": (shot.map { [picture($0)] } ?? []) + [words(text)]] as JSON]
-        var seen = shot?.jpeg, count = pictures + (shot == nil ? 0 : 1), rounds = 0, mistakes = 0, reply = ""
+        var seen = shot?.jpeg, count = pictures + (shot == nil ? 0 : 1), mistakes = 0, reply = ""
         do {
             while true {
                 try Task.checkCancellation()
@@ -115,8 +115,6 @@ final class Keyed: Thinker {
                     if !reply.isEmpty { said(reply) }
                     break
                 }
-                rounds += 1
-                if rounds > Mind.maxRounds { throw Trouble(Mind.Words.rounds) }
                 var results: [(id: String, note: String, failed: Bool)] = [], new: Shot?
                 for (i, call) in turn.calls.enumerated() {
                     guard i == 0 else {
@@ -124,6 +122,8 @@ final class Keyed: Thinker {
                         continue
                     }
                     guard call.name == Mind.toolName else {
+                        mistakes += 1
+                        if mistakes > Mind.maxCorrections { throw Trouble("Only \(Mind.toolName) is available.") }
                         results.append((call.id, "Only \(Mind.toolName) is available.", true))
                         continue
                     }
@@ -131,8 +131,10 @@ final class Keyed: Thinker {
                         var (note, shot) = try await act(call.arguments)
                         mistakes = 0
                         if note.isEmpty { note = "Done." }
-                        if let shot, shot.jpeg == seen { note += "\nThe screen is exactly the same as in the last picture." } else { new = shot }
+                        if let shot, shot.retry == .none, shot.jpeg == seen { note += "\nThe screen is exactly the same as in the last picture." } else { new = shot }
                         results.append((call.id, note, false))
+                    } catch let checkpoint as Checkpoint {
+                        throw checkpoint
                     } catch is CancellationError {
                         throw CancellationError()
                     } catch {
@@ -147,6 +149,7 @@ final class Keyed: Thinker {
         } catch {
             // What was done can't be taken back, so the next request has to know of it.
             if mine == number { (self.talk, asked, pictures, last) = ([], 0, 0, (request, reply.isEmpty ? "(stopped)" : reply)) }
+            if mine == number, error is Checkpoint { last = nil }
             throw error
         }
         if mine == number { (self.talk, asked, pictures, last) = (talk, asked + 1, count, (request, reply)) }

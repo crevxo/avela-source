@@ -45,7 +45,10 @@ final class Pointer {
             panel.setFrameOrigin(CGPoint(x: start.x + (end.x - start.x) * eased, y: start.y + (end.y - start.y) * eased))
             try? await Task.sleep(for: .milliseconds(7))
         }
-        panel.setFrameOrigin(end)
+        if !Task.isCancelled { panel.setFrameOrigin(end) }
+    }
+    func follow(_ point: CGPoint) {
+        panel.setFrameOrigin(CGPoint(x: point.x - Self.tip.x, y: NSScreen.screens[0].frame.maxY - point.y - Self.size.height + Self.tip.y))
     }
     func press() {
         state.pressed = true

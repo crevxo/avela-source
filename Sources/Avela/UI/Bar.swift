@@ -239,10 +239,10 @@ private struct Sweep: ViewModifier {
 }
 
 extension NSWindow.Level {
-    /// Above every other app, the menu bar and things that live in the notch. Among
-    /// Avela's own, notes are the lowest and the pointer goes over all of them.
+    /// Above other apps, menus and things that live in the notch, but below what a
+    /// screenshot tool puts over the screen. Among Avela's own, notes are the lowest and the pointer goes over all of them.
     static let notes = top(0), bar = top(1), question = top(2), flight = top(3), pointer = top(4)
-    private static func top(_ i: Int) -> NSWindow.Level { .init(Int(CGWindowLevelForKey(.assistiveTechHighWindow)) + i) }
+    private static func top(_ i: Int) -> NSWindow.Level { .init(Int(CGWindowLevelForKey(.popUpMenuWindow)) + 1 + i) }
 }
 /// Floats over everything, on every Space, without taking the app you're in
 /// out of front.

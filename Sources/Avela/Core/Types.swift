@@ -39,6 +39,8 @@ struct Step: Equatable, Sendable {
     var effect = Effect.none
     /// The person's own words that ask for exactly this.
     var yes: String?
+    var group = "", item = "", site = "", purpose = "", audience = ""
+    var progress = ""
     /// How many things this effect is for in the whole task, such as three links to delete.
     var count = 1
     var x: Double?, y: Double?
@@ -71,6 +73,9 @@ struct Shot: Sendable {
     let look: Int
     /// What can be clicked on it.
     var controls: [Control] = []
+    /// Always send a fresh look after a clash. A yield costs no round.
+    enum Retry: Sendable { case none, resume, yielded }
+    var retry = Retry.none
 }
 
 /// Says in plain words what went wrong. People read it.

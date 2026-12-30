@@ -51,14 +51,14 @@ final class Live {
     static let quiet = Duration.seconds(20)
     /// This month's money is used up.
     struct OverLimit: Error {}
-    static let maxRounds = 40
 
     private final class Run {
         let act: Act, said: @Sendable (String) -> Void
         let number: Int
         var finish: CheckedContinuation<String, Error>?
         var response: String?
-        var reply = "", rounds = 0, mistakes = 0
+        var called = false
+        var reply = "", mistakes = 0
         var work: Task<Void, Never>?
         /// A call the model waits for. It has to be answered, whatever happens.
         var open: Set<String> = []
@@ -87,7 +87,6 @@ final class Live {
     private var run: Run?
     private var count = 0
     private var images: [String] = []
-    private var last: (asked: String, answered: String)?
     private var sleep: Task<Void, Never>?
     private var heardSound = false
 
@@ -124,8 +123,6 @@ final class Live {
                 }
             }
         }
-        var words = instructions
-        if let last { words += "\n\nBefore this, the person asked: “\(last.asked)”. You answered: “\(last.answered)”." }
         line.send(Self.text([
             "type": "session.update",
             "session": [
@@ -133,7 +130,7 @@ final class Live {
                 "model": model.rawValue,
                 "output_modalities": ["text"],
                 "reasoning": ["effort": "low"],
-                "instructions": words,
+                "instructions": instructions,
                 "tools": [[
                     "type": "function", "name": "desktop",
                     "description": "Look at the screen and act on it.", "parameters": tool,
@@ -229,12 +226,9 @@ final class Live {
                     send(["type": "input_audio_buffer.commit"])
                     heardSound = false
                 }
-                var parts: [JSON] = []
-                if let shot { parts.append(["type": "input_image", "image_url": "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()]) }
+                if let shot { item([["type": "input_image", "image_url": "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()]], image: true) }
                 let words = (spoken ? "" : text) + more
-                if !words.isEmpty { parts.append(["type": "input_text", "text": words]) }
-                if !parts.isEmpty { item(parts, image: shot != nil) }
-                last = (text, "")
+                if !words.isEmpty { item([["type": "input_text", "text": words]], image: false) }
                 respond(next)
                 watch(next)
             }
@@ -282,7 +276,7 @@ final class Live {
         run.work?.cancel()
         if self.run === run { self.run = nil }
         if case .failure = result {
-            if run.response != nil || run.rounds == 0 { send(["type": "response.cancel"]) }
+            if run.response != nil || !run.called { send(["type": "response.cancel"]) }
             for call in run.open { answer(call, "Stopped. The person went on talking or stopped it. It may be partly done, so look first.") }
         }
         run.open = []
@@ -340,11 +334,9 @@ final class Live {
         }
         let calls = (response["output"] as? [JSON] ?? []).filter { $0["type"] as? String == "function_call" }
         guard !calls.isEmpty else {
-            last?.answered = run.reply
             return settle(run, .success(run.reply))
         }
-        run.rounds += 1
-        guard run.rounds <= Self.maxRounds else { return settle(run, .failure(Trouble(Mind.Words.rounds))) }
+        run.called = true
         run.open = Set(calls.compactMap { $0["call_id"] as? String })
         guard mayGoOn() else { return settle(run, .failure(OverLimit())) }
         run.acting = true
@@ -360,6 +352,11 @@ final class Live {
                     let result = try await run.act(call["arguments"] as? String ?? "{}")
                     (note, shot) = (result.note, result.shot)
                     run.mistakes = 0
+                } catch let checkpoint as Checkpoint {
+                    guard self.run === run else { return }
+                    settle(run, .failure(checkpoint))
+                    hangUp()
+                    return
                 } catch is CancellationError {
                     return settle(run, .failure(CancellationError()))
                 } catch {
