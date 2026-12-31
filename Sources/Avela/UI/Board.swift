@@ -58,7 +58,7 @@ final class Board {
     /// Colors somebody asked for on an answer also go for the answers that follow.
     private var style: (background: String?, color: String?)
 
-    init() {
+    private func monitorMouse() {
         let see: (NSEvent) -> Void = { [weak self] _ in
             MainActor.assumeIsolated { self?.point(NSEvent.mouseLocation) }
         }
@@ -84,6 +84,7 @@ final class Board {
             if order.count >= Self.most { close(order[0]) }
             card = Card(drawing)
             if case .note = drawing.kind { Sounds.shared.play(.note) }
+            if cards.isEmpty { monitorMouse() }
             cards[id] = card
             order.append(id)
             let view = CardHost(rootView: CardView(card: card))
@@ -129,6 +130,10 @@ final class Board {
                 try? await Task.sleep(for: .seconds(Card.fade + 0.05))
                 card.panel.close()
             }
+        }
+        if cards.isEmpty {
+            for case let monitor? in monitors { NSEvent.removeMonitor(monitor) }
+            monitors = []
         }
     }
 

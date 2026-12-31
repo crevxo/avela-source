@@ -57,6 +57,11 @@ final class Keyed: Thinker {
     }
     func close() { (talk, asked, pictures, last) = ([], 0, 0, nil) }
 
+    // The conversation can include many pictures. Encode its snapshot off the main thread.
+    @concurrent private static func encode(_ body: Unchecked<JSON>) async throws -> Data {
+        try JSONSerialization.data(withJSONObject: body.value, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
     private func call(_ path: String, _ body: JSON?) async throws -> JSON {
         guard let base, let url = URL(string: base.absoluteString + "/" + path) else { throw Trouble("Enter the address of \(maker.name) in Avela’s settings.") }
         let key = key() ?? ""
@@ -68,7 +73,8 @@ final class Keyed: Thinker {
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             // Sorted, so that the same words are the same bytes and count as seen before.
-            request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+            request.httpBody = try await Self.encode(Unchecked(body))
+            try Task.checkCancellation()
         }
         for again in [true, false] {
             let (data, answer): (Data, URLResponse)

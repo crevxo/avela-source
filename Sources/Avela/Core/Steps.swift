@@ -153,11 +153,11 @@ enum Steps {
     }
 
     private static func step(_ fields: Fields, first: Bool) throws -> Step {
-        let known = Step.Action.allCases.map(\.rawValue).joined(separator: ", ")
         if let extra = fields.keys.keys.filter({ properties[$0] == nil }).min() {
             throw fields.trouble("has an unknown key, \(extra.prefix(40)). Use only the keys the tool lists.")
         }
         guard let action = try fields.string("action").flatMap(Step.Action.init) else {
+            let known = Step.Action.allCases.map(\.rawValue).joined(separator: ", ")
             throw fields.trouble("needs an action from this list: \(known).")
         }
         let fields = Fields(keys: fields.keys, name: "\(fields.name) (\(action.rawValue))")

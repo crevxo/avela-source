@@ -88,7 +88,9 @@ enum Hearing {
     /// it never gets quiet, and words that stay the same have to do.
     static func ended(_ text: String, quiet: Double, still: Double) -> Bool {
         guard clean(text) != nil else { return false }
-        let pause = pause(after: text)
+        return ended(pause: pause(after: text), quiet: quiet, still: still)
+    }
+    static func ended(pause: Double, quiet: Double, still: Double) -> Bool {
         return (quiet >= pause && still >= 0.25) || still >= pause + 1
     }
 }
@@ -844,6 +846,7 @@ final class Ears {
     private var restarts = 0
 
     private var text = ""
+    private var pause: Double?
     private var changed = ContinuousClock.now
     private var voiced = ContinuousClock.now
     private var cutting = false
@@ -973,7 +976,10 @@ final class Ears {
         changed = .now
         // It works, so old failures don't count.
         restarts = 0
-        if !cutting, let clean = Hearing.clean(words) { partial(clean) }
+        // Only the clocks change between transcripts, even in a noisy room.
+        let clean = Hearing.clean(words)
+        pause = clean == nil ? nil : Hearing.pause(after: words)
+        if !cutting, let clean { partial(clean) }
     }
 
     private func tick(
@@ -1012,12 +1018,13 @@ final class Ears {
     }
 
     private func check(_ finished: @escaping @MainActor (String) -> Void) {
-        guard !cutting, let recognizer else { return }
+        guard !cutting, !text.isEmpty, let recognizer else { return }
         let now = ContinuousClock.now
         let quiet = (now - voiced) / .seconds(1), still = (now - changed) / .seconds(1)
         // Old fillers would otherwise stick to the front of the next phrase.
-        let filler = !text.isEmpty && Hearing.clean(text) == nil && quiet > Hearing.longPause && still > 1
-        guard filler || Hearing.ended(text, quiet: quiet, still: still) else { return }
+        if let pause {
+            guard Hearing.ended(pause: pause, quiet: quiet, still: still) else { return }
+        } else if quiet <= Hearing.longPause || still <= 1 { return }
         cutting = true
         let mine = session
         Task {

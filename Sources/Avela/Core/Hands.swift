@@ -86,10 +86,11 @@ final class Hands: @unchecked Sendable {
             let keys = step.action == .press || step.action == .type
             guard window.current == window else { throw Shared("The task window changed.") }
             let direct = !window.inFront
-            let share = real || aim?.route?.needsMouse == true || step.action == .window
-                || needsFront(window) || (keys && !window.isActive)
+            // Only a background step needs to decide whether to borrow the foreground.
+            let share = direct && (real || aim?.route?.needsMouse == true || step.action == .window
+                || needsFront(window) || (keys && !window.isActive))
             if verify != nil && (share || !direct) { throw Trouble("This step would require the foreground.") }
-            if share && direct {
+            if share {
                 let document = Self.document(in: window)
                 return try await borrow(window, stop) { acts in
                     guard Self.document(in: window) == document, aim == nil || self.danger(step, on: area) == aim
@@ -796,13 +797,13 @@ final class Hands: @unchecked Sendable {
             _ = try await launch(url, quick, acts, stop)
             return "Opened \(url.host() ?? "the page") in the browser."
         }
-        let apps = Self.apps()
         let name = Self.clean(text)
         let url: URL
         if ["browser", "web browser", "default browser"].contains(name), let web = URL(string: "https://example.com"),
            let browser = NSWorkspace.shared.urlForApplication(toOpen: web) {
             url = browser
         } else {
+            let apps = Self.apps()
             let found = Self.match(name, among: Array(apps.keys))
             guard let first = found.first, let app = apps[first] else {
                 throw Trouble("There's no app called \(text) on this Mac.")

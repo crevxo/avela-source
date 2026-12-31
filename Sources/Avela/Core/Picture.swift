@@ -3,20 +3,20 @@ import AppKit
 
 /// The last picture of the screen, to find out what a note would lie on.
 struct Picture {
-    private let image: CGImage
+    private let jpeg: Data
+    init(_ shot: Shot) { jpeg = shot.jpeg }
 
-    init?(_ shot: Shot) {
-        guard let source = CGImageSourceCreateWithData(shot.jpeg as CFData, nil),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else { return nil }
-        self.image = image
-    }
+    // Most steps never put a note on this picture.
+    private lazy var image: CGImage? = {
+        guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }()
 
     /// The color of a part, given in fractions from the top left, as #rrggbb.
     /// Nil where there is something to see.
-    func plain(_ part: CGRect) -> String? {
+    mutating func plain(_ part: CGRect) -> String? {
         let whole = CGRect(x: 0, y: 0, width: 1, height: 1), part = part.intersection(whole)
-        guard part.width > 0.005, part.height > 0.005 else { return nil }
+        guard part.width > 0.005, part.height > 0.005, let image else { return nil }
         let w = Double(image.width), h = Double(image.height)
         guard let cut = image.cropping(to: CGRect(x: part.minX * w, y: part.minY * h, width: part.width * w, height: part.height * h).integral) else { return nil }
         let n = 24

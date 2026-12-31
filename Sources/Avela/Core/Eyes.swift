@@ -36,7 +36,7 @@ actor Eyes {
             raw = try await take(display, area, window)
         }
         let late = window == nil && scan.secrets.isEmpty ? Scan.Result()
-            : await Scan.read(area, time: window == nil ? 0.12 : 1.2, only: window)
+            : await Scan.read(area, time: window == nil ? 0.12 : 1.2, only: window, controls: false)
         if let window, window.current != window { throw Trouble("The task window moved or closed.") }
         guard scan.hidden.isEmpty, late.hidden.isEmpty else {
             throw Trouble("A password field is in use, so Avela isn't looking at the screen. Leave the field and try again.")

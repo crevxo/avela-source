@@ -67,11 +67,11 @@ enum Scan {
 
     /// Apps are read side by side, each for a moment only. A slow one can't hold
     /// up the others. `covered` also reads windows that lie behind others.
-    static func read(_ area: CGRect, time: Double = 0.3, covered: Bool = false, only: Hands.Window? = nil) async -> Result {
+    static func read(_ area: CGRect, time: Double = 0.3, covered: Bool = false, only: Hands.Window? = nil, controls: Bool = true) async -> Result {
         if let only {
             let windows = [Window(pid: only.owner, layer: 0, frame: area)]
-            var result = walk(only.owner, 0, area, windows, controls: true, covered: true, time, only: only)
-            result.controls = number(result.controls, whole: result.busy.isEmpty)
+            var result = walk(only.owner, 0, area, windows, controls: controls, covered: true, time, only: only)
+            if controls { result.controls = number(result.controls, whole: result.busy.isEmpty) }
             return result
         }
         guard Hands.allowed else { return Result() }
@@ -80,7 +80,7 @@ enum Scan {
         let apps = owners(windows)
         return await withTaskGroup(of: Result.self) { group in
             for (rank, app) in apps.enumerated() {
-                group.addTask(priority: .userInitiated) { walk(app.pid, rank, area, windows, controls: app.listed, covered: covered, time) }
+                group.addTask(priority: .userInitiated) { walk(app.pid, rank, area, windows, controls: controls && app.listed, covered: covered, time) }
             }
             var all = Result(), whole = true
             for await one in group {
@@ -91,7 +91,7 @@ enum Scan {
                 all.busy.formUnion(one.busy)
                 if !one.controls.isEmpty, !one.busy.isEmpty { whole = false }
             }
-            all.controls = number(all.controls, whole: whole)
+            if controls { all.controls = number(all.controls, whole: whole) }
             return all
         }
     }
@@ -114,13 +114,16 @@ enum Scan {
     }
     /// From the top left to the bottom right, without doubles.
     static func number(_ controls: [Control], whole: Bool = true) -> [Control] {
+        var frames: [String: [CGRect]] = [:], names: [String: Int] = [:]
         var seen: [Control] = []
         for control in controls.sorted(by: { ($0.frame.minY, $0.frame.minX) < ($1.frame.minY, $1.frame.minX) }) {
-            if seen.contains(where: { $0.name == control.name && $0.frame.intersects(control.frame) }) { continue }
-            seen.append(control)
+            if frames[control.name]?.contains(where: { $0.intersects(control.frame) }) == true { continue }
+            frames[control.name, default: []].append(control.frame)
+            // Twins beyond the list still matter when finding a control again.
+            names[control.role + " " + control.name, default: 0] += 1
+            if seen.count < most { seen.append(control) }
         }
-        let names = Dictionary(grouping: seen) { $0.role + " " + $0.name }.mapValues(\.count)
-        return seen.prefix(most).enumerated().map { i, control in
+        return seen.enumerated().map { i, control in
             var control = control
             control.id = i + 1
             control.twins = names[control.role + " " + control.name] ?? 1
@@ -278,7 +281,7 @@ enum Scan {
                 }
             }
             let inner = role == "AXScrollArea" || role == "AXWebArea" ? seen ?? room : room
-            next += children.map { ($0, inner, window) }
+            for child in children { next.append((child, inner, window)) }
         }
         for rest in next[at...] { open[rest.window].late = true }
         for window in open where window.late || (web && !window.page && only?.matches(window.element) != false) {

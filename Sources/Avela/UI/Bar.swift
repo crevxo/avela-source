@@ -346,10 +346,17 @@ final class BarWindow {
     }
     private func touches(_ mouse: CGPoint) -> Bool {
         // The X sticks out a little.
-        guard agent.working else { return place.insetBy(dx: -8, dy: -8).contains(mouse) }
-        let drop = dropPlace, width = min(360, Bar.width(agent.label, 12)) + 39
+        // Most moves are nowhere near the text. Measure it only at its height.
+        let drop = dropPlace
+        guard agent.working else {
+            guard mouse.y >= drop.maxY - Bar.height - 8, mouse.y <= drop.maxY + 8 else { return false }
+            return place.insetBy(dx: -8, dy: -8).contains(mouse)
+        }
+        if hypot(mouse.x - drop.midX, mouse.y - drop.midY) < drop.width / 2 + 4 { return true }
+        guard mouse.y >= drop.minY - Bar.gap - agent.pillHeight - 4, mouse.y <= drop.minY - Bar.gap + 4 else { return false }
+        let width = min(360, Bar.width(agent.label, 12)) + 39
         let pill = CGRect(x: drop.midX - width / 2, y: drop.minY - Bar.gap - agent.pillHeight, width: width, height: agent.pillHeight)
-        return hypot(mouse.x - drop.midX, mouse.y - drop.midY) < drop.width / 2 + 4 || pill.insetBy(dx: -4, dy: -4).contains(mouse)
+        return pill.insetBy(dx: -4, dy: -4).contains(mouse)
     }
     /// It can also change its shape under a mouse that rests.
     private func heed() {

@@ -56,6 +56,13 @@ struct ControlsTests {
         #expect(text.contains("“Go” 40,500") && text.contains("Untrusted"))
         #expect(Control.list([], on: .zero).isEmpty)
     }
+    @Test func twinsOutsideTheListStillCount() {
+        let rows = (1..<Scan.most).map { control("Row", 0, Double($0) * 30) }
+        let list = Scan.number([control("Send", 0, 0), control("Send", 1, 1, role: "link")] + rows
+            + [control("Send", 0, 5000), control("Send", 0, 5001), control("Send", 0, 6000, role: "link")])
+        #expect(list.count == Scan.most && list[0].twins == 2 && list[1].twins == rows.count)
+        #expect(list[0].find(in: [control("Send", 0, 0)]) == nil)
+    }
     @Test func aClickTakesANumberOrAPlace() throws {
         func parse(_ step: [String: Any]) throws -> Step { try Steps.parse(["steps": [step]])[0] }
         #expect(try parse(["action": "click", "control": 7]).control == 7)
@@ -63,6 +70,19 @@ struct ControlsTests {
         for bad in [["action": "click"], ["action": "click", "control": 0], ["action": "click", "control": 1.5]] as [[String: Any]] {
             #expect(throws: Trouble.self) { try parse(bad) }
         }
+    }
+    @Test func notesSampleTheSamePictureMoreThanOnce() throws {
+        let context = try #require(CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let area = CGRect(x: 0, y: 0, width: 200, height: 100)
+        context.setFillColor(gray: 0, alpha: 1)
+        context.fill(area)
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 100, y: 0, width: 100, height: 100))
+        let bitmap = NSBitmapImageRep(cgImage: try #require(context.makeImage()))
+        let jpeg = try #require(bitmap.representation(using: .jpeg, properties: [:]))
+        var picture = Picture(Shot(jpeg: jpeg, area: area, display: 0, look: 0))
+        #expect(picture.plain(CGRect(x: 0, y: 0, width: 0.25, height: 1)) == "#000000")
+        #expect(picture.plain(CGRect(x: 0, y: 0, width: 1, height: 1)) == nil)
     }
     /// The size of a real screen shot, on a second screen with its own corner.
     @Test func passwordFieldsAreBlackAndNothingElseIs() throws {

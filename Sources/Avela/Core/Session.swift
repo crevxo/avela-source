@@ -321,11 +321,11 @@ final class Session {
         claim(rest(all))
         let words = rest(all)
         guard !words.isEmpty else { return }
+        let phrase = Self.bare(words)
         // A partial “stop” may still become “stop listening” or “stop when done”.
-        if settled.isEmpty, task != nil || pumping != nil, ["stop it", "stop now", "cancel"].contains(Self.bare(words)) { return halt() }
+        if settled.isEmpty, task != nil || pumping != nil, ["stop it", "stop now", "cancel"].contains(phrase) { return halt() }
         guess?.cancel()
         // Let “never mind, stay on” and local commands finish before guessing.
-        let phrase = Self.bare(words)
         if Self.isStop(words) || wantsOff(words) || AfterTask.split(words) != nil || AfterTask.stayOn(words)
             || phrase.contains("screenshot") || phrase.hasPrefix("never mind") || phrase.hasPrefix("nevermind")
             || phrase.wholeMatch(of: #/(?:(?:please|can you|could you|would you) )*(?:please|can you|could you|would you|take|grab|full|take a|grab a|turn yourself|turn yourself off after|when you're done)/#) != nil { return }
@@ -335,27 +335,27 @@ final class Session {
         // A speculative Live request would replace the running task, even for a local command.
         if pumping != nil || (isLive && task != nil && early == nil) || (wondering && afterTask.requested) { return }
         if isLive, task == nil, !Budget.left { leaveLive() }
-        if isLive, Self.bare(words) != spent {
+        if isLive, phrase != spent {
             // The line opens with the first words, so it's there by the end of the clause.
             do { try live.wake() } catch {
                 isLive = false
                 say(error.localizedDescription)
             }
         }
-        guard !Settings.wanted(words), !Guide.wanted(words), !Memory.wanted(words), !Trail.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
+        guard !Settings.wanted(words), !Guide.wanted(words), !Memory.wanted(words), !Trail.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, phrase != spent, Hearing.pause(after: words) < 1 else { return }
         guess = Task {
             // Once the words hold still, they are probably all of them.
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled, voice, task == nil || isLive else { return }
             if isLive, quick(words) == nil {
-                spent = Self.bare(words)
+                spent = phrase
                 ask(words, early: true)
                 return
             }
             // There may be more to come, so only what does no harm runs now.
             if let step = quick(words) {
                 guard step.action == .scroll || step.action == .open else { return }
-                spent = Self.bare(words)
+                spent = phrase
                 run(step, words)
             } else if !mind.charges, words.split(separator: " ").count > 2 {
                 // A guess that turns out wrong would cost money there.
@@ -721,7 +721,7 @@ final class Session {
                     let steps = try Steps.parse(arguments), harmless = steps.allSatisfy { $0.effect == .none }
                     if steps.contains(where: { $0.action == .screenshot || $0.action == .remember || $0.action == .forget }) { try await self.certain(mine) }
                     else if !harmless || !steps.allSatisfy({ $0.action == .open }) { try await self.certain(mine, harmless: harmless) }
-                    let (note, shot) = try await self.act(arguments, mine)
+                    let (note, shot) = try await self.act(steps, mine)
                     return (note + (await self.news()), shot)
                 }
                 // Hold possible refusals until the whole answer is known.
@@ -985,9 +985,8 @@ final class Session {
         let target = step.control.flatMap { number in controls.first { $0.id == number }?.name } ?? ""
         trail.add(step, in: (hands.window?.app ?? NSWorkspace.shared.frontmostApplication)?.localizedName ?? "", on: target, for: job)
     }
-    private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
+    private func act(_ batch: [Step], _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
-        let batch = try Steps.parse(arguments)
         if batch.contains(where: Steps.turnsOff) { try await certain(mine) }
         let steps = afterTask.work(batch, authorized: modelMayStop)
         if steps.isEmpty {
@@ -1554,7 +1553,7 @@ final class Session {
         var field: Scan.Secret?, seen = false, gone = 0
         let start = ContinuousClock.now
         while mine == turn, !Task.isCancelled, !signedIn, start.duration(to: .now) < .seconds(180) {
-            let scan = await Scan.read(area, covered: true, only: hands.window)
+            let scan = await Scan.read(area, covered: true, only: hands.window, controls: false)
             if field == nil { field = Self.meant(scan.secrets, clicked) }
             let there = field.map { field in
                 scan.secrets.contains { $0.beside(field) } || scan.hidden.contains(field.pid) || scan.busy.contains(field.pid)
@@ -1674,13 +1673,13 @@ final class Session {
 
     /// ink that reads well there. On a busy one it needs a card.
     private func surface(at step: Step) -> String? {
-        guard let picture, let x = step.x, let y = step.y else { return nil }
+        guard picture != nil, let x = step.x, let y = step.y else { return nil }
         let text = step.text ?? "", size = step.size ?? 19
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         let width = min(400, lines.map { Bar.width(String($0), size) }.max() ?? 100) + 30
         let height = Double(lines.count) * size * 1.4 + 20
         let area = hands.window?.frame.size ?? screen.frame.size
-        return picture.plain(CGRect(x: x / 1000, y: y / 1000, width: width / area.width, height: height / area.height)).map { "clear" + $0 }
+        return picture?.plain(CGRect(x: x / 1000, y: y / 1000, width: width / area.width, height: height / area.height)).map { "clear" + $0 }
     }
     private func draw(_ step: Step) {
         let area = hands.window.map { window in
@@ -1743,6 +1742,7 @@ final class Session {
         agent.waiting = false
         stepAside(false)
         pointer.leave()
+        picture = nil
         agent.signingIn = false
         task = nil
         early = nil
