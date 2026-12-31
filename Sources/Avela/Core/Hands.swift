@@ -164,7 +164,7 @@ final class Hands: @unchecked Sendable {
             }
             slow = nil
             return try await Windows.arrange(Windows.Place(rawValue: step.text ?? "") ?? .full, of: focus?.pid, target: window)
-        case .open, .wait, .password, .screen, .include, .later, .remember, .forget, .chats, .chat, .copy, .reply, .picture, .openChat, .note, .sketch, .arrow, .clear:
+        case .screenshot, .open, .wait, .password, .screen, .include, .later, .remember, .forget, .chats, .chat, .copy, .reply, .picture, .openChat, .note, .sketch, .arrow, .clear:
             break
         }
         return nil
@@ -461,6 +461,18 @@ final class Hands: @unchecked Sendable {
         guard focus == Self.destination(), takeover.mouse.acts == acts, !held else { return false }
         slow = nil
         return true
+    }
+
+    /// Only the key carries the flags. No modifier is ever held down.
+    func screenshot(_ shortcut: Screenshot.Shortcut, send: (CGEventTapLocation, CGEvent) -> Void = { $1.post(tap: $0) }) throws {
+        // A shortcut can arrive while another window is receiving direct keys.
+        let pair = try Hands().key(shortcut.code)
+        for event in [pair.down, pair.up] {
+            event.flags = shortcut.flags
+            event.setIntegerValueField(.eventSourceUserData, value: Self.mark)
+            verify?(window, nil)
+            send(.cghidEventTap, event)
+        }
     }
 
     private func press(_ text: String, _ focus: Focus, _ acts: Int, _ direct: Bool, _ stop: () -> Bool) async throws {
@@ -1280,7 +1292,7 @@ enum Keys {
         "return": 36, "tab": 48, "space": 49, "delete": 51, "esc": 53, "forwarddelete": 117,
         "home": 115, "end": 119, "pageup": 116, "pagedown": 121, "left": 123, "right": 124, "down": 125, "up": 126,
         "f1": 122, "f2": 120, "f3": 99, "f4": 118, "f5": 96, "f6": 97, "f7": 98, "f8": 100, "f9": 101, "f10": 109,
-        "f11": 103, "f12": 111,
+        "f11": 103, "f12": 111, "f13": 105, "f14": 107, "f15": 113, "f16": 106, "f17": 64, "f18": 79, "f19": 80, "f20": 90,
     ]
     static let modifiers: [String: CGKeyCode] = ["cmd": 55, "shift": 56, "alt": 58, "ctrl": 59]
     static let flags: [CGKeyCode: CGEventFlags] = [55: .maskCommand, 56: .maskShift, 58: .maskAlternate, 59: .maskControl]
@@ -1289,7 +1301,7 @@ enum Keys {
     static func extra(_ code: CGKeyCode) -> CGEventFlags {
         switch code {
         case 123...126: [.maskSecondaryFn, .maskNumericPad]
-        case 96...122: .maskSecondaryFn
+        case 64, 79, 80, 90, 96...122: .maskSecondaryFn
         default: []
         }
     }

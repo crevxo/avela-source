@@ -15,7 +15,7 @@ import Testing
         #expect(Session.answer("yes and tell Sam") == nil)
         #expect(Session.answer("Okay, yeah, go ahead and send it.") == true)
         #expect(Session.answer("send that to Sam") == nil && Session.answer("now") == nil)
-        #expect(Session.isEnd("Hang up.") && !Session.isEnd("hang up the picture"))
+        #expect(Session.isOff("Hang up.") && !Session.isOff("hang up the picture"))
     }
     @Test func onlyAChangeDoesNotWaitItsTurn() {
         for now in ["No, the other tab", "Actually, make it blue", "Wait", "Use Safari instead", "Hold on.", "I meant Sam"] { #expect(Session.isChange(now), "\(now)") }
@@ -266,8 +266,43 @@ import Testing
         #expect(taps == 1)
     }
     @Test func itTurnsOffHoweverItIsSaid() {
-        for words in ["Uh yeah, shut yourself off.", "turn yourself off", "Okay, you can turn off now", "go away", "Avela, go to sleep please", "avela off", "close yourself bro", "can you just turn yourself off"] { #expect(Session.isOff(words), "\(words)") }
-        for words in ["turn off the wifi", "shut down", "shut the Mac down", "turn it off", "turn the sound off", "go away message", "take a day off", "", "so", "close the window", "write turn yourself off"] { #expect(!Session.isOff(words), "\(words)") }
+        let yes = [
+            "Uh yeah, shut yourself off.", "turn yourself off", "Okay, you can turn off now", "go away", "Avela, go to sleep please",
+            "avela off", "close yourself bro", "can you just turn yourself off", "show yourself off", "turn your self off",
+            "shut yourself of", "switch yourself off", "switch Avela off", "switch off Avela", "turn Avela off",
+            "turn off Avela", "shut Avela off", "shut off Avela", "could you stop listening now", "quit",
+            "bye", "that's all", "you’re done", "please go away now", "okay, bye Avela",
+            "close Avela", "please shut yourself down", "stop listening", "you are done", "that’s all thanks",
+        ]
+        let no = [
+            "turn off the wifi", "shut down", "shut the Mac down", "turn it off", "turn the sound off",
+            "go away message", "take a day off", "", "so", "close the window", "write turn yourself off",
+            "turn off the lights", "close the tab", "quit Safari", "turn off Wi-Fi", "bye mom", "stop",
+            "please stop", "stop listening to music", "type bye", "don't turn yourself off", "shut it off",
+            "switch it off", "quit the app", "that's all for today’s meeting", "you’re done typing",
+            "go to sleep mode", "turn off Avela sounds", "stop the task", "tell him to go away",
+        ]
+        for words in yes { #expect(Session.isOff(words), "\(words)") }
+        for words in no {
+            #expect(!Session.isOff(words), "\(words)")
+            #expect(!Session.isOff(words, fallback: true), "\(words)")
+        }
+        for words in ["turn it off", "please shut it off", "okay switch it off now"] {
+            #expect(Session.isOff(words, fresh: true))
+            #expect(!Session.isOff(words, fresh: false))
+        }
+    }
+    @Test func offStepAndRefusal() throws {
+        let steps = try Steps.parse(#"{"steps":[{"action":"open","text":"Avela off"},{"action":"open","text":"Avela settings"},{"action":"type","text":"Avela off"}]}"#)
+        #expect(steps.map(Steps.turnsOff) == [true, false, false])
+        #expect(Session.isOff("Would you mind turning yourself off?", fallback: true))
+        #expect(Session.refusesOff("I can't turn myself off from here."))
+        #expect(Session.refusesOff("Sorry, I can’t shut myself down."))
+        #expect(!Session.refusesOff("I can't turn off Wi-Fi."))
+        #expect(Session.refusesOff("I can’t turn off Avela from here."))
+        #expect(Session.isOff("Would you mind turning off?", fallback: true))
+        #expect(!Session.isOff("“turn off”"))
+        #expect(!Session.isOff("show yourself up"))
     }
     @Test func thePillNeverRepeatsThePerson() {
         #expect(Quick.step("uh scroll down").map(Session.name(of:)) ?? "Scrolling" == "Scrolling")

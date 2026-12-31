@@ -105,6 +105,7 @@ enum Quick {
     /// `last` is what ran just before without the AI. “Again” means that.
     static func step(_ request: String, after last: Step? = nil) -> Step? {
         var words = Session.bare(request)
+        if words.contains("screenshot") || words.contains("part of the screen") { return Screenshot.command(request) }
         for extra in ["please ", "can you ", "could you ", "okay ", "ok "] where words.hasPrefix(extra) {
             words = String(words.dropFirst(extra.count))
         }

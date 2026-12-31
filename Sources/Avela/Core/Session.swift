@@ -95,10 +95,18 @@ final class Session {
     private var recent = Recent()
     private var stalls = Stalls()
     private var stuck: String?
+    private var afterTask = AfterTask()
+    private var shutdown: Task<Void, Never>?
+    private var picking: Task<Void, Never>?
+    private var spokenRequest: String?
+    private var modelMayStop = false, modelMayCapture = false
+    private var incomplete = false, localWork = false
+    private var hearing = false
+    private var readUntil = ContinuousClock.now
     private var calls = 0
     /// What was said while it worked. The AI gets to see it and takes in what belongs to
     /// its task. Everything else comes after that, in this order.
-    struct Said { let id: Int, words: String; var told = false }
+    struct Said { let id: Int; var words: String; var told = false }
     private(set) var next: [Said] = []
     private var saids = 0
     /// The person said something the AI doesn't know of yet.
@@ -145,8 +153,7 @@ final class Session {
     var needsSetup: () -> Void = {}
     var showGuide: () -> Void = {}
     var showSettings: () -> Void = {}
-    /// Asked to turn off. It happens once the work is done.
-    private var offWait = false
+    private var lastWork: ContinuousClock.Instant?
     private var settingsWait = false
     /// While Avela clicks, its own bar must not be in the way.
     var stepAside: (Bool) -> Void = { _ in }
@@ -199,7 +206,7 @@ final class Session {
             while !Task.isCancelled, voice {
                 try? await Task.sleep(for: .seconds(2))
                 if Task.isCancelled { return }
-                if task != nil || pumping != nil || agent.question != nil || agent.signingIn { stirred = .now }
+                if task != nil || pumping != nil || picking != nil || agent.question != nil || agent.signingIn { stirred = .now }
                 // Also when no task ever came.
                 if Rest.chosen != .never, stirred.duration(to: .now) > .seconds(60) { return stop() }
             }
@@ -212,7 +219,7 @@ final class Session {
         guard voice, Rest.chosen == .task else { return }
         Task {
             try? await Task.sleep(for: .seconds(3))
-            if voice, task == nil, pumping == nil, stirred == since { stop() }
+            if voice, task == nil, pumping == nil, picking == nil, next.isEmpty, stirred == since { stop() }
         }
     }
     /// Live is on, has a key, and hasn't used up this month's money.
@@ -283,7 +290,7 @@ final class Session {
     /// The first part of a sentence is settled once the person goes on to the next.
     private func claim(_ words: String) {
         guard !isLive, let first = early ?? spent, let count = Hearing.done(first, in: words) else { return }
-        if early != nil { confirm(first) }
+        if early != nil { spokenRequest = first; confirm(first) }
         settled += Hearing.first(count, of: words)
         (early, spent) = (nil, nil)
     }
@@ -293,18 +300,40 @@ final class Session {
         settled = []
         return all
     }
+    // “It” may be something on screen, even just after the task ended.
+    private func wantsOff(_ words: String) -> Bool {
+        let fresh = (task == nil || early != nil) && pumping == nil && !wondering
+            && lastWork.map { $0.duration(to: .now) >= .seconds(90) } != false
+        return Self.isOff(words, fresh: fresh)
+    }
+    private func expireQuestion() {
+        if task == nil, wondered != nil, !wondering {
+            wondered = nil
+            afterTask = AfterTask()
+        }
+    }
     private func hear(_ all: String) {
         guard voice else { return }
         (stirred, changed) = (.now, .now)
+        hearing = true
+        shutdown?.cancel()
+        expireQuestion()
         claim(rest(all))
         let words = rest(all)
         guard !words.isEmpty else { return }
-        // “Stop” doesn't wait for the end of the sentence.
-        if task != nil || pumping != nil, Self.isStop(words) { return halt() }
+        // A partial “stop” may still become “stop listening” or “stop when done”.
+        if settled.isEmpty, task != nil || pumping != nil, ["stop it", "stop now", "cancel"].contains(Self.bare(words)) { return halt() }
         guess?.cancel()
+        // Let “never mind, stay on” and local commands finish before guessing.
+        let phrase = Self.bare(words)
+        if Self.isStop(words) || wantsOff(words) || AfterTask.split(words) != nil || AfterTask.stayOn(words)
+            || phrase.contains("screenshot") || phrase.hasPrefix("never mind") || phrase.hasPrefix("nevermind")
+            || phrase.wholeMatch(of: #/(?:(?:please|can you|could you|would you) )*(?:please|can you|could you|would you|take|grab|full|take a|grab a|turn yourself|turn yourself off after|when you're done)/#) != nil { return }
         // The next part waits for the first one.
         if !settled.isEmpty, task != nil { return }
         if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: false) }
+        // A speculative Live request would replace the running task, even for a local command.
+        if pumping != nil || (isLive && task != nil && early == nil) || (wondering && afterTask.requested) { return }
         if isLive, task == nil, !Budget.left { leaveLive() }
         if isLive, Self.bare(words) != spent {
             // The line opens with the first words, so it's there by the end of the clause.
@@ -313,7 +342,6 @@ final class Session {
                 say(error.localizedDescription)
             }
         }
-        // Live takes the next clause while it still works on the one before.
         guard !Settings.wanted(words), !Guide.wanted(words), !Memory.wanted(words), !Trail.wanted(words), task == nil || isLive, agent.question == nil, !agent.signingIn, Self.bare(words) != spent, Hearing.pause(after: words) < 1 else { return }
         guess = Task {
             // Once the words hold still, they are probably all of them.
@@ -338,31 +366,84 @@ final class Session {
     private func heard(_ all: String) {
         guard voice else { return }
         agent.heard = ""
+        hearing = false
+        stirred = .now
         guess?.cancel()
+        shutdown?.cancel()
+        expireQuestion()
         claim(rest(all))
         let words = rest(all), goesOn = !settled.isEmpty
         defer { settled = [] }
         if words.isEmpty { return }
-        if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(words) { return move(moves, over: true) }
+        let beforeOff = AfterTask.split(words)
+        if task == nil, agent.question == nil, !wondering, let moves = Quick.moves(beforeOff ?? words) {
+            if isLive { live.forget() }
+            if beforeOff != nil { afterTask.request() }
+            move(moves, over: true)
+            if pumping == nil, afterTask.requested { finish("", acted: true) }
+            return
+        }
         moved = 0
         let said = Self.bare(words)
         defer { spent = nil }
+        if AfterTask.stayOn(words) {
+            if early != nil { halt(keeps: true) }
+            if isLive { live.forget() }
+            shutdown?.cancel()
+            for i in next.indices {
+                if let job = AfterTask.split(next[i].words) { next[i].words = job }
+            }
+            if task != nil || wondering { afterTask.stay() } else { afterTask = AfterTask() }
+            return
+        }
+        if goesOn, wantsOff(words), AfterTask.split(all) == nil {
+            // The first clause already ran. An ambiguous ending like “and quit”
+            // belongs to the task, not to the voice session.
+            if task != nil {
+                saids += 1
+                next.append(Said(id: saids, words: words))
+            }
+            return
+        }
+        if (goesOn && wantsOff(words)) || beforeOff == "" {
+            if early != nil { halt(keeps: true) }
+            if isLive { live.forget() }
+            if task != nil || pumping != nil || wondering { afterTask.request() }
+            else if !goesOn { stop() }
+            return
+        }
+        if wantsOff(words) { return stop() }
+        if screenshot(beforeOff ?? words, turnOff: beforeOff != nil) { return }
+        if let rest = beforeOff, Self.bare(rest) == spent || early.map(Self.bare) == Self.bare(rest) {
+            if task != nil { afterTask.request() }
+            if early != nil { spokenRequest = rest; confirm(rest) }
+            return
+        }
         if said == spent {
             // Not once it is over, or it would count for the next request.
-            if early != nil { confirm(words) }
+            if early != nil { spokenRequest = words; confirm(words) }
             return
         }
         // A request that runs without Live leaves its sound behind.
         if isLive, quick(words) != nil || Settings.wanted(words) || Guide.wanted(words) || Memory.wanted(words) || Trail.wanted(words) || Self.isStop(words) || agent.question.map({ Self.answer(words, to: $0.scope) != nil }) == true { live.forget() }
-        if let early, Self.bare(early) == said { return confirm(words) }
-        if Self.isOff(words) || Self.isEnd(words) { return stop() }
+        if let early, Self.bare(early) == said { spokenRequest = words; return confirm(words) }
+        let response = beforeOff ?? words
         if agent.signingIn {
-            if ["done", "go on", "continue", "i'm done", "im done", "okay", "ok", "i'm in"].contains(said) { signedIn = true }
+            if isLive { live.forget() }
+            if ["done", "go on", "continue", "i'm done", "im done", "okay", "ok", "i'm in"].contains(Self.bare(response)) {
+                if beforeOff != nil { afterTask.request() }
+                signedIn = true
+            }
             if !Self.isStop(words) { return }
         }
-        if Self.isStop(words) { return task == nil ? stop() : halt() }
+        if Self.isStop(words) { return halt() }
         if let question = agent.question {
-            switch Self.answer(words, to: question.scope) {
+            let answer = Self.answer(response, to: question.scope)
+            if answer != nil, beforeOff != nil {
+                afterTask.request()
+                if isLive { live.forget() }
+            }
+            switch answer {
             case true? where !question.keyOnly: return question.answer(true)
             case false?: return question.answer(false)
             // Said yes to paying or deleting, which takes the key.
@@ -371,6 +452,7 @@ final class Session {
             case nil: question.answer(false)
             }
         } else if waits(words) {
+            if isLive { live.forget() }
             saids += 1
             next.append(Said(id: saids, words: words))
             // The other half of one sentence is nothing to talk about.
@@ -378,11 +460,83 @@ final class Session {
             // The pill tells what comes of it, as soon as the AI knows.
             return Sounds.shared.play(.heard)
         }
-        ask(words)
+        ask(words, aloud: true)
     }
-    /// Whether this comes after what it does now. Live takes in what is said by itself.
+    /// These belong to the person even while a task owns a background window.
+    private func screenshot(_ words: String, turnOff: Bool) -> Bool {
+        if let step = Screenshot.command(words) {
+            if early != nil { halt(keeps: true) }
+            if isLive { live.forget() }
+            if turnOff { afterTask.request() }
+            take(step.kind ?? .area)
+            return true
+        }
+        guard Self.bare(words).contains("screenshot") else { return false }
+        do {
+            guard let change = try Screenshot.change(words) else { return false }
+            if early != nil { halt(keeps: true) }
+            let old = Memory.shared.facts
+            let message = try Memory.shared.learn(change)
+            if task == nil {
+                errand += 1
+                trail.remembers(over: old, for: errand)
+            }
+            say(message)
+            if turnOff {
+                afterTask.request()
+                if task == nil, pumping == nil, !wondering { finish(message, acted: true, delay: 6) }
+            }
+        } catch {
+            if early != nil { halt(keeps: true) }
+            say(error.localizedDescription)
+        }
+        if isLive { live.forget() }
+        return true
+    }
+
+    private func take(_ kind: Screenshot) {
+        do {
+            try startScreenshot(kind)
+            if task == nil, pumping == nil, !wondering, afterTask.requested { finish("", acted: true) }
+        } catch {
+            afterTask = AfterTask()
+            say(error.localizedDescription)
+        }
+    }
+
+    private func startScreenshot(_ kind: Screenshot) throws {
+        guard picking == nil else { throw Trouble("Finish selecting the screenshot area first.") }
+        let shortcut = try kind.shortcut()
+        guard Hands.allowed else { throw Trouble("Allow Avela to use Accessibility first.") }
+        try hands.screenshot(shortcut)
+        lastWork = .now
+        guard kind == .area else { return }
+        picking = Task { [weak self] in
+            let deadline = ContinuousClock.now + .seconds(180)
+            try? await Task.sleep(for: .milliseconds(350))
+            while !Task.isCancelled, await Task.detached(operation: { Screenshot.picking }).value {
+                guard !Task.isCancelled else { return }
+                if ContinuousClock.now >= deadline {
+                    self?.cancelSelection()
+                    return
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            if !Task.isCancelled { self?.picking = nil }
+        }
+    }
+
+    private func cancelSelection() {
+        picking?.cancel()
+        picking = nil
+        shutdown?.cancel()
+        afterTask = AfterTask()
+        if modelMayCapture, task != nil { halt() }
+    }
+
+    /// Queue new requests even in Live. Only a correction replaces the current work.
     private func waits(_ words: String) -> Bool {
-        task != nil && early == nil && spent == nil && !isLive && !Self.isChange(words)
+        (task != nil || pumping != nil) && early == nil && spent == nil && !Self.isChange(words)
             && !Settings.wanted(words) && !Guide.wanted(words) && !Memory.wanted(words) && !Trail.wanted(words) && !Self.isClear(words)
     }
     /// Said about what it does right now, so it can't wait.
@@ -395,13 +549,13 @@ final class Session {
     private func goOn() {
         guard task == nil, !next.isEmpty else { return }
         let said = next.removeFirst()
-        ask(said.words, told: said.told)
+        ask(said.words, told: said.told, aloud: true, queued: true)
     }
     /// What was said since the last step, for the AI.
     private func news() -> String {
         let new = next.filter { !$0.told }
         for i in next.indices { next[i].told = true }
-        return new.isEmpty ? "" : "\n\nWhile you worked, the person said:\n" + new.map { "s\($0.id): \($0.words)" }.joined(separator: "\n")
+        return new.isEmpty ? "" : "\n\nWhile you worked, the person said:\n" + new.map { "s\($0.id): \(AfterTask.split($0.words) ?? $0.words)" }.joined(separator: "\n")
             + "\n(If it corrects or adds to this task, put include with its id first in your next call and work it in. If it is a task of its own, put later with its id first and go on.)"
     }
     /// Presses each direction once, as soon as it's certain. The last word can still
@@ -433,12 +587,19 @@ final class Session {
         pumping = Task {
             await bindWindow()
             let focus = await Task.detached { Hands.destination(in: hands.window) }.value
-            guard mine == turn, !Task.isCancelled, !hands.background || hands.window != nil else { queue = []; pumping = nil; return }
+            guard mine == turn, !Task.isCancelled else { return }
+            guard !hands.background || hands.window != nil else {
+                queue = []; pumping = nil
+                finish("", acted: false, failed: true)
+                return
+            }
             let app = appName
             // “Undo that” can't mean what was before those any more.
             trail.forget()
+            var failed = false
             while !queue.isEmpty, voice, mine == turn {
                 let step = queue.removeFirst()
+                lastWork = .now
                 lately = (step, .now)
                 do {
                     let waited = try await waitForPerson(mine, pointer: false)
@@ -451,14 +612,17 @@ final class Session {
                     let rest = ([step] + queue).compactMap(\.text).joined(separator: ", ")
                     ask(rest, plain: true, resume: "\n\n(Return to \(app) and press these remaining arrow keys. Not said by the user.)")
                     break
-                } catch { break }
+                } catch { failed = true; break }
                 try? await Task.sleep(for: .milliseconds(40))
             }
+            guard mine == turn else { return }
             queue = []
             pumping = nil
+            if task == nil, afterTask.requested || !next.isEmpty { finish("", acted: true, failed: failed) }
         }
     }
     private func confirm(_ words: String) {
+        lastWork = .now
         saidLately = saidLately.suffix(5) + [words]
         approvals.begin(words)
         recent.begin(words)
@@ -469,28 +633,48 @@ final class Session {
         Sounds.shared.play(.heard)
     }
 
-    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false, told: Bool = false, undo: [Trail.Done] = [], resume: String = "") {
+    func ask(_ text: String, early guessed: Bool = false, plain: Bool = false, told: Bool = false, undo: [Trail.Done] = [], resume: String = "", aloud: Bool = false, queued: Bool = false) {
+        shutdown?.cancel()
+        if !queued, !guessed, resume.isEmpty, undo.isEmpty, !plain {
+            let replacement = task != nil && early == nil && (!aloud || Self.isChange(text))
+            let newJob = wondering && (Quick.step(text) != nil || Self.isChange(text) && !["no", "nope"].contains(Self.bare(text)))
+            if replacement || newJob { afterTask = AfterTask() }
+        }
+        let stripped = guessed || !resume.isEmpty ? nil : AfterTask.split(text)
+        if stripped == "" {
+            if task != nil || pumping != nil || wondering { afterTask.request() } else { stop() }
+            return
+        }
+        if !guessed { expireQuestion() }
+        let text = stripped ?? text
+        if stripped != nil {
+            afterTask.request()
+            if isLive { live.forget() }
+        }
+        if !guessed, !plain, let step = Screenshot.command(text) {
+            if early != nil { halt(keeps: true) }
+            take(step.kind ?? .area)
+            return
+        }
         if !guessed, resume.isEmpty, undo.isEmpty, Trail.wanted(text) { return takeBack(text) }
-        if !guessed, Memory.wanted(text) {
-            if early != nil || spent != nil { halt() }
-            return showMemory()
-        }
-        if !guessed, Guide.wanted(text) {
-            if early != nil || spent != nil { halt() }
-            return showGuide()
-        }
-        if !guessed, Settings.wanted(text) || Self.isClear(text) {
-            // The first words of it may have started a request of their own.
-            if early != nil || spent != nil { halt() }
+        if !guessed, Memory.wanted(text) || Guide.wanted(text) || Settings.wanted(text) || Self.isClear(text) {
+            if early != nil || spent != nil { halt(keeps: true) }
+            if afterTask.requested, task == nil { finish("", acted: true) }
+            if Memory.wanted(text) { return showMemory() }
+            if Guide.wanted(text) { return showGuide() }
             return Self.isClear(text) ? board.close() : showSettings()
         }
         // The bar stays out. Only Put Away sends it to the Dock.
-        if !guessed, Self.isOff(text) { return stop() }
-        guard Self.ready else { return needsSetup() }
+        if !guessed, !queued, wantsOff(text) { return stop() }
+        guard Self.ready else { afterTask = AfterTask(); return needsSetup() }
         if !guessed {
             if !plain, task == nil || early != nil, let step = quick(text) { return run(step, text) }
         }
         // It may have clicked already when the sentence turned out to be longer.
+        spokenRequest = aloud ? text : nil
+        modelMayStop = Self.isOff(text, fallback: true) && (!queued || !Self.isOff(text))
+        modelMayCapture = Screenshot.requested(text)
+        (incomplete, localWork, late) = (false, false, false)
         let begun = early != nil && acted
         if !begun { errand += 1 }
         (undoing, thinks) = (!undo.isEmpty || (!resume.isEmpty && undoing), true)
@@ -504,6 +688,9 @@ final class Session {
             approvals.refuse()
             question.answer(false)
         }
+        pumping?.cancel()
+        pumping = nil
+        queue = []
         turn += 1
         let mine = turn
         Current.turn = mine
@@ -532,17 +719,20 @@ final class Session {
                     // Opening an app is safe before the sentence is over. The rest is once it
                     // is clear what they want, unless it sends, pays or deletes.
                     let steps = try Steps.parse(arguments), harmless = steps.allSatisfy { $0.effect == .none }
-                    if !harmless || !steps.allSatisfy({ $0.action == .open }) { try await self.certain(mine, harmless: harmless) }
+                    if steps.contains(where: { $0.action == .screenshot || $0.action == .remember || $0.action == .forget }) { try await self.certain(mine) }
+                    else if !harmless || !steps.allSatisfy({ $0.action == .open }) { try await self.certain(mine, harmless: harmless) }
                     let (note, shot) = try await self.act(arguments, mine)
                     return (note + (await self.news()), shot)
                 }
+                // Hold possible refusals until the whole answer is known.
+                let mayTurnOff = modelMayStop
                 let said: @Sendable (String) -> Void = { [weak self] words in
-                    Task { @MainActor in self?.write(words, mine) }
+                    if !mayTurnOff { Task { @MainActor in self?.write(words, mine) } }
                 }
                 let words = (voice ? "(said aloud) \(text)" : text) + (begun ? "\n\n(You began before they had finished saying this. Part of it may be done already, so look first and only do what is missing. Not said by the user)" : "")
                     + (told ? "\n\n(They said this while you did the task before. If you did it as part of that already, answer with an empty message. Not said by the user)" : "")
                 var reply: String
-                var now = shot, rest = resume, spoken = voice && isLive
+                var now = shot, rest = resume, spoken = (aloud || guessed) && isLive && stripped == nil && !queued
                 while true {
                     let list = board.ledger + recent.context + rest + (undo.isEmpty ? "" : Trail.ask(undo))
                         + Memory.shared.ledger + others() + (now.map { Control.list($0.controls, on: $0.area) } ?? "\n(No task window. Use open first.)")
@@ -564,30 +754,72 @@ final class Session {
                     rest += "\n(Continue the same job. Check what remains. Do not repeat completed actions.)\n" + recent.current
                 }
                 try await certain(mine)
+                try await lastClause(mine)
+                await picking?.value
+                try check(mine)
+                if mayTurnOff, Self.refusesOff(reply), !acted, !localWork, !approvals.unfinished, !approvals.declined,
+                   !incomplete, !needsPicture, stuck == nil, pumping == nil {
+                    afterTask.modelRequest()
+                    reply = ""
+                }
+                let answer = Self.picked(reply)
+                let duration = Self.stay(answer.text, answer.pick)
                 write(reply, mine, done: true)
-                reply = Self.picked(reply).text
+                reply = answer.text
                 recent.finish(approvals.declined ? "Declined" : "Last answer", answer: reply)
-                end(pending: reply.hasSuffix("?") || approvals.unfinished)
+                let pending = Self.plain(reply).hasSuffix("?")
+                let failed = approvals.declined || approvals.unfinished || incomplete || needsPicture || stuck != nil
+                end(pending: pending || approvals.unfinished)
                 if acted && !approvals.declined { Sounds.shared.play(.done) }
-                if reply.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") { wondered = .now }
+                if pending { wondered = .now }
                 // A question comes first. What is said then is the answer to it.
-                if !wondering, !next.isEmpty { goOn() } else if Self.isOver(reply, acted: acted) { restAfterTask() }
+                finish(reply, acted: acted || localWork || mayTurnOff, failed: failed, pending: pending, delay: duration)
             } catch is CancellationError {
                 guard mine == turn else { return }
+                let wanted = afterTask.requested
+                afterTask = AfterTask()
                 end()
+                if wanted, stuck == nil { show("I couldn’t finish the task.") }
                 if let stuck { show(stuck) }
+                goOn()
             } catch {
                 guard mine == turn, (try? await certain(mine)) != nil else { return }
+                afterTask = AfterTask()
                 recent.finish("Interrupted", answer: error.localizedDescription)
                 end()
                 Sounds.shared.play(.trouble)
-                // They may build on this one.
-                let left = next.isEmpty ? "" : "\n\nI haven’t started on what you asked for after that."
-                next = []
-                show(error.localizedDescription + left)
+                show(error.localizedDescription)
+                goOn()
             }
         }
     }
+    /// A quick first clause can finish before “and then turn off” is final.
+    private func lastClause(_ mine: Int) async throws {
+        while hearing || spent != nil || !settled.isEmpty {
+            try check(mine)
+            if changed.duration(to: .now) > .seconds(3) { break }
+            try await Task.sleep(for: .milliseconds(30))
+        }
+        try check(mine)
+    }
+
+    private func finish(_ reply: String, acted: Bool, failed: Bool = false, pending: Bool = false, delay: Double? = nil) {
+        if afterTask.requested, !reply.isEmpty {
+            readUntil = max(readUntil, .now + .seconds(delay ?? Self.stay(reply, .brief) ?? 6))
+        }
+        let outcome = afterTask.finish(reply, acted: acted, failed: failed, pending: pending, queued: !next.isEmpty)
+        if outcome == .failed, Self.plain(reply).isEmpty { show("I couldn’t finish the task.") }
+        if !pending, !next.isEmpty { return goOn() }
+        if outcome == .stop {
+            shutdown = Task {
+                try? await Task.sleep(until: readUntil, clock: .continuous)
+                await picking?.value
+                guard !Task.isCancelled, task == nil, pumping == nil, next.isEmpty, agent.question == nil, !agent.signingIn else { return }
+                stop()
+            }
+        } else if outcome == .stay, !pending, thinks, Self.isOver(reply, acted: acted) { restAfterTask() }
+    }
+
     /// This month's money is used up. The other AI takes over.
     private func leaveLive() {
         isLive = false
@@ -636,6 +868,7 @@ final class Session {
         recent.begin(words)
         errand += 1
         (undoing, thinks) = (undo, false)
+        (modelMayCapture, incomplete, late) = (false, false, false)
         acted = false
         var step = said
         lately = (said, .now)
@@ -680,6 +913,7 @@ final class Session {
                 let result = try await perform([ready], mine, quick: quick || [.open, .window, .scroll].contains(ready.action))
                 if result.retry != .none {
                     if acted || (ready.action == .type && needsPicture) {
+                        afterTask = AfterTask()
                         end()
                         show("Avela may have finished part of that step. Check the result before trying again.")
                         return goOn()
@@ -689,14 +923,17 @@ final class Session {
                 }
                 // Long enough to be read.
                 try await Task.sleep(for: .milliseconds(350))
+                try await lastClause(mine)
                 if mine == turn {
                     recent.finish(approvals.declined ? "Declined" : "Ran", answer: result.notes.joined(separator: " "))
+                    let failed = approvals.declined || approvals.unfinished || incomplete || late
                     end()
-                    goOn()
+                    finish("", acted: true, failed: failed)
                 }
             } catch let trouble as Trouble where mine == turn {
                 if undo || ready.action == .type {
                     // Trying again would take back something older.
+                    afterTask = AfterTask()
                     end()
                     Sounds.shared.play(.trouble)
                     show(trouble.localizedDescription)
@@ -706,7 +943,10 @@ final class Session {
                 task = nil
                 ask(words, plain: true)
             } catch {
-                if mine == turn { end() }
+                if mine == turn {
+                    end()
+                    finish("", acted: false, failed: true)
+                }
             }
         }
     }
@@ -715,6 +955,7 @@ final class Session {
         let idles = task != nil && !undoing && trail.requests.last?.id != errand
         halt(keeps: true)
         if idles {
+            afterTask = AfterTask()
             say("Stopped. Nothing had been done yet.")
             return goOn()
         }
@@ -735,7 +976,7 @@ final class Session {
         }
         if last.done.isEmpty {
             Sounds.shared.play(.done)
-            return goOn()
+            return finish("", acted: true)
         }
         ask(words, plain: true, undo: last.done)
     }
@@ -746,7 +987,12 @@ final class Session {
     }
     private func act(_ arguments: Any, _ mine: Int) async throws -> (note: String, shot: Shot?) {
         try check(mine)
-        let steps = try Steps.parse(arguments)
+        let batch = try Steps.parse(arguments)
+        if batch.contains(where: Steps.turnsOff) { try await certain(mine) }
+        let steps = afterTask.work(batch, authorized: modelMayStop)
+        if steps.isEmpty {
+            return (afterTask.requested ? "Finish any remaining work first. Avela will turn off after success." : "Keep listening. Finish the person's request.", nil)
+        }
         menuAt = nil
         if approvals.declined {
             recent.finish("Declined")
@@ -764,8 +1010,15 @@ final class Session {
             return ("Nothing else ran. Verify the previous edit in this picture before continuing.", shot)
         }
         let grants = approvals.used
-        let result = try await perform(steps, mine)
+        if steps.contains(where: { $0.action.acts || $0.action == .password || $0.action == .screenshot }) { incomplete = false }
+        let result: Result
+        do { result = try await perform(steps, mine) }
+        catch {
+            if mine == turn { incomplete = true }
+            throw error
+        }
         try check(mine)
+        incomplete = incomplete || result.retry != .none || late
         failedSteps = 0
         var notes = result.notes
         let old = screen
@@ -802,6 +1055,7 @@ final class Session {
     }
     /// Keep the task alive for as long as they need the Mac.
     private func waitForPerson(_ mine: Int, pointer: Bool) async throws -> Bool {
+        await picking?.value
         let start = ContinuousClock.now
         var waited = false
         defer { if mine == turn { agent.waiting = false } }
@@ -826,27 +1080,36 @@ final class Session {
         var notes: [String] = [], changed = false
         for (index, var step) in steps.enumerated() {
             try check(mine)
+            await picking?.value
+            try check(mine)
+            if step.action == .screenshot {
+                guard modelMayCapture else { throw Trouble("Only take a screenshot when the person asks for one.") }
+                try startScreenshot(step.kind ?? .area)
+                await picking?.value
+                try check(mine)
+                localWork = true
+                notes.append("Screenshot shortcut pressed. Verify the result before using it.")
+                continue
+            }
             let pointing = [.move, .click, .doubleClick, .rightClick, .drag, .scroll].contains(step.action)
             if step.action.draws {
                 recent.ran(step)
                 if !undoing { trail.draws(over: board.cards.mapValues(\.drawing), for: errand) }
                 draw(step)
+                localWork = true
                 continue
             }
             if step.action == .open, Settings.isOwn(step.text ?? "") {
                 // Not before the work is done. The window would take the keys and clicks.
                 settingsWait = true
+                localWork = true
                 notes.append("Your settings open for the person as soon as you are done. You can't see or click that window.")
-                continue
-            }
-            if step.action == .open, Self.isOff(step.text ?? "") {
-                offWait = true
-                notes.append("You turn off as soon as you are done. End with an empty message.")
                 continue
             }
             if step.action.reads {
                 notes.append(try await look(in: step, mine))
                 try check(mine)
+                if [.copy, .picture].contains(step.action) { localWork = true }
                 continue
             }
             if step.action == .later {
@@ -855,16 +1118,31 @@ final class Session {
                 continue
             }
             if step.action == .remember {
+                if let change = try Screenshot.authorized(step.text ?? "", spoken: spokenRequest) {
+                    let old = Memory.shared.facts
+                    say(try Memory.shared.learn(change))
+                    if !undoing { trail.remembers(over: old, for: errand) }
+                    localWork = true
+                    notes.append(change.keys == nil ? "Shortcut forgotten." : "Shortcut saved.")
+                    continue
+                }
                 guard Memory.isTheirs(step.text ?? "", said: saidLately + [early ?? ""]) else { throw Trouble("Only what the person just said themselves can be remembered. Use their own words, or leave it.") }
                 if !undoing { trail.remembers(over: Memory.shared.facts, for: errand) }
                 let fact = try Memory.shared.add(step.text ?? "")
+                localWork = true
                 notes.append("Kept as m\(fact.id). The person sees it.")
                 say("I’ll remember: \(fact.text)")
                 continue
             }
             if step.action == .forget {
+                let id = Int(step.id?.dropFirst() ?? "") ?? 0
+                if let kind = Memory.shared.facts.first(where: { $0.id == id })?.kind {
+                    let change = try Screenshot.change(spokenRequest ?? "")
+                    guard change?.kind == kind, change?.keys == nil else { throw Trouble("Say which screenshot shortcut to forget.") }
+                }
                 if !undoing { trail.remembers(over: Memory.shared.facts, for: errand) }
-                if let old = Memory.shared.remove(Int(step.id?.dropFirst() ?? "") ?? 0) {
+                if let old = Memory.shared.remove(id) {
+                    localWork = true
                     notes.append("Forgotten. The person sees it.")
                     say("I forgot: \(old.text)")
                 } else { notes.append("There is no \(step.id ?? "") to forget.") }
@@ -872,7 +1150,11 @@ final class Session {
             }
             if step.action == .include {
                 if let i = next.firstIndex(where: { "s\($0.id)" == step.id }) {
-                    let words = next.remove(at: i).words
+                    let request = next.remove(at: i).words
+                    let words = AfterTask.split(request) ?? request
+                    if words != request { afterTask.request() }
+                    modelMayCapture = modelMayCapture || Screenshot.requested(words)
+                    spokenRequest = words
                     saidLately = saidLately.suffix(5) + [words]
                     approvals.begin(words)
                     recent.include(words)
@@ -883,10 +1165,12 @@ final class Session {
             }
             if step.action == .screen {
                 let all = NSScreen.screens
-                if all.count < 2 { notes.append("There is only one screen.") } else {
+                if index + 1 < steps.count { incomplete = true }
+                if all.count < 2 { incomplete = true; notes.append("There is only one screen.") } else {
                     let other = all[((all.firstIndex(of: screen) ?? 0) + 1) % all.count]
                     if hands.background {
                         guard let window = Hands.Window.list().first(where: { other.area.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }) else {
+                            incomplete = true
                             notes.append("There’s no app window on the other screen.")
                             break
                         }
@@ -925,7 +1209,10 @@ final class Session {
                     guard await Task.detached(operation: { window.inFront }).value else { throw Trouble("Bring the sign-in window to the front.") }
                 }
                 try check(mine)
-                notes.append(await signIn(area, mine) ? "The user is done signing in. Look at the picture to see whether it worked." : "No password field is open any more, or the user didn't sign in. Look at the picture.")
+                let signed = await signIn(area, mine)
+                try check(mine)
+                if !signed || index + 1 < steps.count { incomplete = true } else { localWork = true }
+                notes.append(signed ? "The user is done signing in. Look at the picture to see whether it worked." : "No password field is open any more, or the user didn't sign in. Look at the picture.")
                 try check(mine)
                 changed = true
                 break
@@ -961,12 +1248,15 @@ final class Session {
                 notes.append("Opened the Claude app. Look whether the right chat is open.")
                 changed = true
                 needsPicture = true
+                acted = true
+                if index + 1 < steps.count { incomplete = true }
                 break
             }
             // A click was chosen on a picture from before that change.
             if let number = step.control {
                 guard let now = await locate(number, area), area.contains(now.middle) else {
                     if stale { return try await retry("The screen may have changed.") }
+                    incomplete = true
                     notes.append("Control \(number) isn't there any more, so that click and what came after it were not done. Choose from the new list or picture.")
                     changed = true
                     break
@@ -976,6 +1266,7 @@ final class Session {
                 step.y = (now.middle.y - area.minY) / area.height * 1000
             }
             if changed, step.control == nil, [.click, .doubleClick, .rightClick, .drag].contains(step.action) {
+                incomplete = true
                 notes.append("The screen changed, so the click and what came after it were not done. Look at the new picture and choose again.")
                 break
             }
@@ -1038,6 +1329,7 @@ final class Session {
                 return try await retry("The page changed.")
             }
             if step.action == .doubleClick, effect != .none {
+                incomplete = true
                 notes.append("Use a single click for this action. Nothing was double-clicked.")
                 break
             }
@@ -1045,6 +1337,7 @@ final class Session {
             if effect != .none && effect != .move {
                 // They may have just said “make it Friday”.
                 if thinks, hasNews {
+                    incomplete = true
                     notes.append("That step and what came after it were not done yet, because the person has just said something. Read it first.")
                     break
                 }
@@ -1090,10 +1383,13 @@ final class Session {
             }
             let job = errand
             if idle {
+                incomplete = true
                 notes.append("Rehearsal at \(Int(step.x ?? -1)),\(Int(step.y ?? -1)). Nothing was clicked. Stop here.")
                 break
             }
             if keys, focus == nil { return try await retry("Check the keyboard focus first.") }
+            await picking?.value
+            try check(mine)
             let since = input, target = focus, drawn = pointer
             let separate = hands.separate
             let tracksOpen = hands.background && [.click, .doubleClick, .press].contains(step.action)
@@ -1164,7 +1460,10 @@ final class Session {
             }
             changed = changed || step.action != .move
             if effect != .none || [.open, .window].contains(step.action) || hands.window != original {
-                if index + 1 < steps.count { notes.append("Use the new picture for the remaining steps.") }
+                if index + 1 < steps.count {
+                    incomplete = true
+                    notes.append("Use the new picture for the remaining steps.")
+                }
                 break
             }
             if thinks, touched {
@@ -1226,6 +1525,7 @@ final class Session {
         return try await capture(mine)
     }
     private func capture(_ mine: Int) async throws -> Shot {
+        await picking?.value
         try check(mine)
         let hands = hands, acts = takeover.mouse.acts
         let target = await Task.detached { Hands.destination(in: hands.window) }.value
@@ -1417,11 +1717,14 @@ final class Session {
     }
     private func write(_ words: String, _ mine: Int, done: Bool = false) {
         let (said, pick) = Self.picked(words), text = Self.plain(said)
-        guard mine == turn, early == nil, !restyled, !text.isEmpty else { return }
+        guard mine == turn, early == nil, !restyled, !text.isEmpty, done || task != nil else { return }
         // Short ones come at once. A longer one starts early, in a box that is
         // already as wide as it will get, so the words never move.
         if done, text.count < 48 { show(text) } else if text.count >= 48 { show(text, wide: true) }
-        if done, let time = Self.stay(text, pick) { fade(text, after: time) }
+        if done {
+            if let time = Self.stay(text, pick) { fade(text, after: time) }
+            else { fades += 1 }
+        }
     }
     /// Answers and problems are written on the screen, right below the pill.
     private func show(_ text: String, wide: Bool = false) {
@@ -1434,6 +1737,7 @@ final class Session {
     }
 
     private func end(pending: Bool = false) {
+        if task != nil { lastWork = .now }
         recent.finish("Stopped")
         if !pending && !approvals.declined { approvals = Consent.Approvals() }
         agent.waiting = false
@@ -1453,10 +1757,6 @@ final class Session {
             settingsWait = false
             showSettings()
         }
-        if offWait {
-            offWait = false
-            stop()
-        }
     }
     /// Works on the screen with the window in use, wherever the mouse is.
     private func face() async {
@@ -1475,13 +1775,24 @@ final class Session {
     }
     /// Ends what is running and keeps listening.
     private func halt(keeps: Bool = false) {
-        if !keeps { next = []; spent = nil; moved = 0; queue = []; settled = [] }
+        if !keeps {
+            hearing = false
+            picking?.cancel()
+            picking = nil
+            readUntil = .now
+            afterTask = AfterTask()
+            wondered = nil
+            shutdown?.cancel()
+            next = []; spent = nil; moved = 0; queue = []; settled = []
+        }
         approvals = Consent.Approvals()
         turn += 1
         Current.turn = turn
         agent.waiting = false
         guess?.cancel()
         pumping?.cancel()
+        pumping = nil
+        queue = []
         task?.cancel()
         agent.question?.answer(false)
         end()
@@ -1513,6 +1824,7 @@ final class Session {
     private func quiet() {
         if voice { Sounds.shared.play(.end) }
         voice = false
+        hearing = false
         resting?.cancel()
         guess?.cancel()
         settled = []
@@ -1535,6 +1847,7 @@ final class Session {
     /// Hands sees input directly, even while the main thread is busy.
     private func interrupted(_ act: Takeover.Act) {
         if act == .key { review.typed = .now }
+        if act == .escape, picking != nil { return cancelSelection() }
         if act == .escape, task != nil || pumping != nil || guess != nil {
             if early != nil || !settled.isEmpty { return stop() }
             let declined = agent.question != nil
@@ -1588,22 +1901,27 @@ final class Session {
     nonisolated static func isStop(_ words: String) -> Bool {
         ["stop", "stop it", "please stop", "stop please", "stop now", "cancel", "never mind", "nevermind"].contains(bare(words))
     }
-    nonisolated static func isEnd(_ words: String) -> Bool {
-        ["hang up", "end the call", "end call", "stop listening", "end the session", "end session", "goodbye", "bye", "that's all", "that is all"].contains(bare(words))
+    /// Match the whole request. Only widen the phrasing for a confirmed refusal.
+    nonisolated static func isOff(_ words: String, fresh: Bool = false, fallback: Bool = false) -> Bool {
+        guard !words.contains(where: { "\"“”".contains($0) }) else { return false }
+        var rest = bare(words).replacing("your self", with: "yourself")
+        rest = rest.replacing(#/^(?:(?:uh|um|uhm|yeah|yes|yep|ok|okay|so|well|alright|hey|avela|please|just|now|thanks|thank you|actually|go ahead(?: and)?|you can|(?:can|could|would|will) you) )+/#, with: "")
+        rest = rest.replacing(#/(?: (?:please|now|right now|for now|thanks|thank you|bro|okay|ok|then|can you))+$/#, with: "")
+        if ["close avela", "shut down avela", "shut avela down", "power yourself off", "power avela off"].contains(rest) { return true }
+        rest = rest.replacing(#/ avela$/#, with: "")
+        if rest.wholeMatch(of: #/(?:turn|shut|switch) it off/#) != nil { return fresh }
+        if rest.wholeMatch(of: #/(?:turn|shut|switch) (?:(?:yourself|avela) (?:off|of)|off(?: yourself)?)/#) != nil { return true }
+        if rest.wholeMatch(of: #/(?:show|shot|shout|should|shoot|shed|shit|shutting|shuts|chat|cut|shut) yourself (?:off|of)/#) != nil { return true }
+        if fallback {
+            rest = rest.replacing(#/^(?:i want you to|i need you to|mind|kindly) /#, with: "")
+            if rest.wholeMatch(of: #/(?:turn|switch|shut|power|turning|switching|shutting|powering) (?:(?:yourself|avela) (?:off|down)|off)(?: from here)?/#) != nil { return true }
+        }
+        return ["shut yourself down", "put yourself away", "put avela away", "close yourself", "go away", "go to sleep", "off",
+                "hang up", "end the call", "end call", "stop listening", "end the session", "end session", "goodbye", "bye",
+                "that's all", "thats all", "that is all", "you're done", "youre done", "you are done", "quit"].contains(rest)
     }
-    /// Said to Avela itself, with whatever people put around it: “uh yeah, shut
-    /// yourself off”. “Shut down” alone could mean the Mac, so that isn't one.
-    nonisolated static func isOff(_ words: String) -> Bool {
-        var said = bare(words).split(whereSeparator: { !$0.isLetter && $0 != "'" }).map(String.init)
-        let around: Set<String> = ["uh", "um", "uhm", "yeah", "yes", "yep", "ok", "okay", "so", "well", "alright", "hey", "avela", "please", "just", "now", "thanks", "can", "could", "you", "bro", "go", "ahead", "and", "then", "actually", "for"]
-        while let first = said.first, around.contains(first), said.count > 1, !(said.starts(with: ["go", "away"]) || said.starts(with: ["go", "to", "sleep"])) { said.removeFirst() }
-        while let last = said.last, around.contains(last), said.count > 1 { said.removeLast() }
-        var rest = said.joined(separator: " ").replacing("your self", with: "yourself")
-        // What “shut” is often heard as, and “off”.
-        if let hit = rest.wholeMatch(of: #/(?:show|shot|shout|should|shoot|shed|shit|shutting|shuts|chat|cut|shut) yourself (?:off|of|up|down)/#) { _ = hit; rest = "shut yourself off" }
-        return ["turn off", "turn yourself off", "turn off yourself", "shut yourself off", "shut off", "shut off yourself", "shut yourself down", "switch yourself off", "switch off", "put yourself away", "close yourself",
-                "go away", "go to sleep", "off", "avela off", "turn avela off", "turn off avela", "shut avela off", "shut off avela", "put avela away", "close avela"].contains(rest)
-            || bare(words) == "avela off"
+    nonisolated static func refusesOff(_ reply: String) -> Bool {
+        bare(plain(reply)).contains(#/\bi(?: can't| cannot| cant| am unable to|'m unable to| don't have the ability to) (?:(?:directly|actually) )?(?:(?:turn|switch|shut|power) (?:myself|avela) (?:off|down)|turn off avela|stop listening)\b/#)
     }
     nonisolated static func isClear(_ words: String) -> Bool {
         ["clear notes", "clear the notes", "clear all notes", "clear the screen", "clear screen"].contains(bare(words))

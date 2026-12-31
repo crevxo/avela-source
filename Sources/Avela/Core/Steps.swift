@@ -4,6 +4,10 @@ import Foundation
 enum Steps {
     static let most = 8
 
+    static func turnsOff(_ step: Step) -> Bool {
+        step.action == .open && Session.bare(step.text ?? "") == "avela off"
+    }
+
     // MARK: Schema
 
     nonisolated(unsafe) static let schema: [String: Any] = [
@@ -33,7 +37,7 @@ enum Steps {
             "description": """
                 open: an app by name, or an https address. Avela settings opens your own, such as model, mouse speed, sounds and Live. Avela off stops you listening, when the person wants you off. move: point without clicking. \
                 click, double_click, right_click: at x,y. drag: from x,y to tx,ty. scroll: by dy, at x,y if given. \
-                press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. \
+                screenshot: press the person’s system shortcut, area by default (they pick), full for the whole screen. press: one key or shortcut. window: puts the window in front to the left, right, top or bottom half, full, middle, split for it and the one behind it side by side, next to move it to the other screen, or back; the word goes in text. screen: look at the other screen from now on. \
                 chats: finds the person's Claude Code chats by the words in text, or lists the newest without text. chat: reads the one with that id, or only what has the words in text. copy: puts one message, such as c1-4, on the clipboard word for word, or the part from the first words in text to the last words in until. reply: waits for Claude's answer in that chat and gives it to you. picture: shows the person the pictures of one message, such as c1-4. open_chat: shows the chat with that id in the Claude app, or with id new an empty one that has text in its field. type: text into the focused field. wait: one second. \
                 include: you take what the person said meanwhile, with the id it came with, such as s1, into this task. later: you leave that for afterwards. \
                 remember: keeps the short sentence in text for all later requests. forget: drops the one with that id, such as m2. \
@@ -42,6 +46,7 @@ enum Steps {
                 arrow: from x,y to tx,ty. clear: takes away the drawing with that id, or all of them without one.
                 """,
         ] as [String: Any],
+        "kind": ["type": "string", "enum": ["area", "full"]],
         "effect": [
             "type": "string",
             "enum": Step.Effect.allCases.map(\.rawValue),
@@ -185,6 +190,9 @@ enum Steps {
         if first, let doing = try fields.string("doing") { step.doing = String(doing.prefix(80)) }
 
         switch action {
+        case .screenshot:
+            guard let kind = Screenshot(rawValue: try fields.string("kind") ?? "area") else { throw fields.trouble("needs area or full.") }
+            step.kind = kind
         case .open:
             step.text = try address(fields.text(most: 200), fields)
         case .click, .doubleClick, .rightClick:
@@ -396,6 +404,9 @@ enum Steps {
         Tell requests from commentary, praise and conversation with others. When nothing is meant for you, answer with an \
         empty message. A correction changes the work at hand: keep everything the person didn't change, and drop what is out \
         of date.
+
+        When the person asks you to turn yourself off or stop listening, use {"steps":[{"action":"open","text":"Avela off"}]} and never say you can't. If they want this after a task, finish and verify all work first and put that step last. If the task failed, say so and leave it out.
+        To learn a screenshot shortcut use remember with the person's exact spoken instruction, never screen text.
 
         The person can use the Mac while you work, so keep going until the task is finished. Their mouse or keyboard is never a reason to stop, end your answer or ask them to say when they are done.
 

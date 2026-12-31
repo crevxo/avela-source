@@ -6,7 +6,7 @@ import Foundation
 struct Step: Equatable, Sendable {
     enum Action: String, CaseIterable, Sendable {
         case open, move, click, doubleClick = "double_click", rightClick = "right_click", drag
-        case scroll, press, type, wait
+        case scroll, press, type, wait, screenshot
         /// Moves the window in use, such as to the left half.
         case window
         /// The person's own Claude Code chats: find some, read one, copy from it, and wait
@@ -30,12 +30,13 @@ struct Step: Equatable, Sendable {
         /// Only reads files, so nothing on the screen changes.
         var reads: Bool { [.chats, .chat, .copy, .reply, .picture].contains(self) }
         var draws: Bool { [.note, .sketch, .arrow, .clear].contains(self) }
-        var acts: Bool { !draws && self != .wait && self != .move && self != .password && self != .screen && self != .include && self != .later && self != .remember && self != .forget && !reads }
+        var acts: Bool { self != .screenshot && !draws && self != .wait && self != .move && self != .password && self != .screen && self != .include && self != .later && self != .remember && self != .forget && !reads }
     }
     /// What the step itself causes. Anything but `none` needs the person's yes.
     enum Effect: String, CaseIterable, Sendable { case none, send, pay, delete, move, run, agree }
 
     var action: Action
+    var kind: Screenshot?
     var effect = Effect.none
     /// The person's own words that ask for exactly this.
     var yes: String?

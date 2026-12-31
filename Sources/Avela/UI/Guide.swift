@@ -8,7 +8,7 @@ struct Guide: View {
         var note: String?
     }
     static let parts = [
-        Part(id: "At once", say: ["Scroll down", "New tab", "Click", "Again", "Split screen", "Move this to the other screen"]),
+        Part(id: "At once", say: ["Scroll down", "New tab", "Take a screenshot", "Click", "Again", "Split screen", "Move this to the other screen"]),
         Part(id: "Bigger jobs", say: ["Find Sam’s last email and draft a reply", "Turn this page into a checklist"], note: "It asks before every payment and when a job needs your approval. Press Tab for yes."),
         Part(id: "While it works", say: ["Then open my calendar", "No, the other tab"], note: "Avela uses corrections right away and saves new requests for later."),
         Part(id: "Claude Code chats", say: ["Copy the essay from my Claude chat and paste it here", "Ask my essay chat for a shorter ending", "Start a new Claude chat about my trip"], note: "Turn this on in the settings first."),

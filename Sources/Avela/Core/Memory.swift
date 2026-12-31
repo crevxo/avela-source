@@ -5,9 +5,9 @@ import Observation
 /// they chose along with their requests. They can see and delete every line.
 @MainActor @Observable
 final class Memory {
-    struct Fact: Codable, Identifiable, Equatable { let id: Int, text: String }
+    struct Fact: Codable, Identifiable, Equatable { let id: Int, text: String; var kind: Screenshot?, keys: String? }
     static let shared = Memory()
-    static let most = 40, longest = 200
+    nonisolated static let most = 40, longest = 200
     private(set) var facts: [Fact]
     @ObservationIgnored private let store: UserDefaults
 
@@ -16,6 +16,26 @@ final class Memory {
         facts = store.data(forKey: "memory").flatMap { try? JSONDecoder().decode([Fact].self, from: $0) } ?? []
     }
     private func save() { store.set(try? JSONEncoder().encode(facts), forKey: "memory") }
+
+    func shortcut(_ kind: Screenshot) -> String? { facts.first { $0.kind == kind }?.keys }
+
+    func learn(_ change: Screenshot.Change) throws -> String {
+        let kind = change.kind
+        let old = facts.firstIndex { $0.kind == kind }
+        guard let keys = change.keys else {
+            if let old { remove(facts[old].id) }
+            return "I forgot the screenshot shortcut."
+        }
+        let line = kind.label(keys)
+        if let old {
+            facts[old] = Fact(id: facts[old].id, text: line, kind: kind, keys: keys)
+        } else {
+            guard facts.count < Self.most else { throw Trouble("Memory is full. Remove an item in Settings first.") }
+            facts.append(Fact(id: (facts.map(\.id).max() ?? 0) + 1, text: line, kind: kind, keys: keys))
+        }
+        save()
+        return line + "."
+    }
 
     func add(_ text: String) throws -> Fact {
         let line = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
