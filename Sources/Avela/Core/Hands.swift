@@ -28,7 +28,9 @@ final class Hands: @unchecked Sendable {
     }
     private func aimed(at point: CGPoint) -> Window? {
         guard let window else { return Self.window(at: point) }
-        return window.frame.contains(point) && window.current == window ? window : nil
+        guard window.frame.contains(point), window.current == window else { return nil }
+        // A menu or a bubble that is open over it is a window of its own.
+        return window.pops.first { $0.frame.contains(point) } ?? window
     }
 
     private let source: CGEventSource?
@@ -74,7 +76,7 @@ final class Hands: @unchecked Sendable {
             guard window.current == window else { throw Shared("The task window changed.") }
             let direct = !window.inFront
             let share = real || aim?.route?.needsMouse == true || aim?.route?.menu == true || step.action == .window
-                || needsFront(window) || (keys && Window.active(window.owner) != window)
+                || needsFront(window) || (keys && !window.isActive)
             if share && direct {
                 let document = Self.document(in: window)
                 return try await borrow(window, stop) { acts in
@@ -105,7 +107,7 @@ final class Hands: @unchecked Sendable {
                 func watch() throws {
                     try check(stop)
                     if direct {
-                        guard route.window.current == route.window, !route.window.inFront else { throw Shared("The window changed.") }
+                        guard route.window.current == route.window, self.window?.inFront == false else { throw Shared("The window changed.") }
                     } else if self.window?.inFront == false || takeover.mouse.acts != acts || busy(pointer: false) {
                         throw Shared("The pointer step was interrupted.")
                     }
@@ -418,7 +420,7 @@ final class Hands: @unchecked Sendable {
         let field: AXUIElement?
         var document: URL?
         func contains(_ point: CGPoint, in window: Window) -> Bool {
-            guard let field, let parent = Hands.element(field, kAXWindowAttribute), window.matches(parent),
+            guard let field, let parent = Hands.element(field, kAXWindowAttribute), window.holds(parent),
                   let frame = Scan.frame(field) else { return false }
             return frame.contains(point)
         }
@@ -432,7 +434,7 @@ final class Hands: @unchecked Sendable {
     }
     private func matches(_ focus: Focus, _ acts: Int, direct: Bool, writing: Bool) -> Bool {
         if let window {
-            guard Window.active(window.owner) == window,
+            guard window.isActive,
                   !writing || focus.field != nil, focus == Self.destination(in: window) else { return false }
             let front = Self.front?.processIdentifier == window.owner
             return direct ? !front : (front && takeover.mouse.acts == acts && !held)
@@ -826,19 +828,6 @@ final class Hands: @unchecked Sendable {
         if let exact = names.first(where: { clean($0) == wanted }) { return [exact] }
         return names.filter { " \(clean($0)) ".contains(" \(wanted) ") }.sorted()
     }
-
-    // MARK: Looking at controls
-
-    /// The app under a point doesn't answer, so nobody knows what a click would do.
-    func silent(at point: CGPoint) -> Bool {
-        guard Self.allowed, let owner = aimed(at: point)?.owner else { return false }
-        let app = AXUIElementCreateApplication(owner)
-        AXUIElementSetMessagingTimeout(app, 0.6)
-        var hit: AXUIElement?
-        let result = AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &hit)
-        if let window, let hit, let parent = Self.element(hit, kAXWindowAttribute), !window.matches(parent) { return true }
-        return result == .cannotComplete
-    }
     struct Window: Equatable, Sendable {
         let owner: pid_t, id: CGWindowID, frame: CGRect
         var desktop = false, menu = false
@@ -861,7 +850,10 @@ final class Hands: @unchecked Sendable {
     private func hitTarget(at point: CGPoint, in target: Window?) -> AXUIElement? {
         guard let hit = Self.hit(at: point, in: target) else { return nil }
         if let window {
-            guard let parent = Self.element(hit, kAXWindowAttribute), window.matches(parent) else { return nil }
+            let parent = Self.element(hit, kAXWindowAttribute)
+            // Not every menu says which window it is in.
+            if let target, target != window { return parent.map { target.matches($0) || window.matches($0) } ?? true ? hit : nil }
+            guard let parent, window.matches(parent) else { return nil }
         }
         return hit
     }
@@ -1119,7 +1111,7 @@ final class Hands: @unchecked Sendable {
         guard let field = element(app, kAXFocusedUIElementAttribute) else { return nil }
         if let window {
             guard let parent = element(field, kAXWindowAttribute),
-                  window.matches(parent) else { return nil }
+                  window.holds(parent) else { return nil }
         }
         return field
     }

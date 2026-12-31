@@ -208,21 +208,43 @@ extension Hands.Window {
     }
     var app: NSRunningApplication? { NSRunningApplication(processIdentifier: owner) }
     var name: String { app?.bundleIdentifier ?? "pid-\(owner)" }
-    var current: Self? { Self.list(.optionIncludingWindow, id).first { $0.owner == owner && $0.id == id } }
-    var inFront: Bool {
-        NSWorkspace.shared.frontmostApplication?.processIdentifier == owner && Self.active(owner)?.id == id
+    var current: Self? { Self.list(.optionIncludingWindow, id, everything: true).first { $0.owner == owner && $0.id == id } }
+    /// What its app has open over it, such as a menu or a bubble, from front to back.
+    var pops: [Self] {
+        let above = Self.list(everything: true).prefix { $0.id != id }.filter {
+            $0.owner == owner && $0.frame.intersects(frame) && $0.frame.width * $0.frame.height < frame.width * frame.height * 0.9
+        }
+        if above.isEmpty { return [] }
+        // Another normal window of that app may be the one the person is in.
+        let app = AXUIElementCreateApplication(owner)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        let normal = ((Hands.value(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).filter {
+            Hands.value($0, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole
+        }
+        return above.filter { pop in !normal.contains { pop.matches($0) } }
     }
+    var inFront: Bool {
+        NSWorkspace.shared.frontmostApplication?.processIdentifier == owner && isActive
+    }
+    /// The one its app is in, also while a menu or bubble of it has the focus.
+    var isActive: Bool {
+        guard let active = Self.active(owner) else { return false }
+        return active.id == id || pops.contains { $0.id == active.id }
+    }
+    func holds(_ element: AXUIElement) -> Bool { matches(element) || pops.contains { $0.matches(element) } }
     static func list(_ options: CGWindowListOption = [.optionOnScreenOnly, .excludeDesktopElements],
-                     _ id: CGWindowID = 0) -> [Self] {
+                     _ id: CGWindowID = 0, everything: Bool = false) -> [Self] {
         let list = CGWindowListCopyWindowInfo(options, id) as? [[String: Any]] ?? []
         return list.compactMap { entry in
             guard let owner = entry[kCGWindowOwnerPID as String] as? pid_t, owner != getpid(),
                   let id = entry[kCGWindowNumber as String] as? CGWindowID,
-                  entry[kCGWindowLayer as String] as? Int == 0,
+                  everything || entry[kCGWindowLayer as String] as? Int == 0,
+                  (entry[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   entry[kCGWindowIsOnscreen as String] as? Bool == true,
                   let bounds = entry[kCGWindowBounds as String] as? NSDictionary,
                   let frame = CGRect(dictionaryRepresentation: bounds), !frame.isEmpty else { return nil }
-            return Self(owner: owner, id: id, frame: frame)
+            return Self(owner: owner, id: id, frame: frame,
+                        menu: entry[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.popUpMenuWindow)))
         }
     }
     static func active(_ pid: pid_t) -> Self? {
@@ -234,6 +256,16 @@ extension Hands.Window {
             return windows.first { $0.matches(focused) }
         }
         return windows.count == 1 ? windows.first : nil
+    }
+    /// The window to work in, and not a menu or bubble that is open over it.
+    static func main(_ pid: pid_t) -> Self? {
+        guard let active = active(pid) else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.2)
+        guard let main = Hands.element(app, kAXMainWindowAttribute), !active.matches(main),
+              let window = list().first(where: { $0.owner == pid && $0.matches(main) }), window.pops.contains(where: { $0.id == active.id })
+        else { return active }
+        return window
     }
     var ax: AXUIElement? {
         let app = AXUIElementCreateApplication(owner)

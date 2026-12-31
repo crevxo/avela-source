@@ -98,8 +98,15 @@ actor Eyes {
             let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             guard let item = list.windows.first(where: { $0.windowID == window.id && $0.owningApplication?.processID == window.owner }),
                   item.frame == area else { throw Trouble("The task window moved or closed.") }
-            filter = SCContentFilter(desktopIndependentWindow: item)
-            setup.ignoreShadowsSingleWindow = true
+            let ids = Set(window.pops.map(\.id)), pops = list.windows.filter { ids.contains($0.windowID) }
+            if !pops.isEmpty, let screen = list.displays.first(where: { $0.frame.contains(area) }) {
+                // With the menu that is open over it, and nothing else that is there.
+                filter = SCContentFilter(display: screen, including: [item] + pops)
+                setup.sourceRect = area.offsetBy(dx: -screen.frame.minX, dy: -screen.frame.minY)
+            } else {
+                filter = SCContentFilter(desktopIndependentWindow: item)
+                setup.ignoreShadowsSingleWindow = true
+            }
         } else {
             let (screen, own) = try await find(display, area)
             filter = SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: [])

@@ -60,7 +60,7 @@ final class Session {
         guard let pid = initialOwner else { return }
         initialOwner = nil
         let hands = hands
-        hands.window = await Task.detached { Hands.Window.active(pid) }.value
+        hands.window = await Task.detached { Hands.Window.main(pid) }.value
     }
     private var touched: Bool { !hands.separate && takeover.mouse.acts != input }
     private var appName: String { hands.window?.name ?? Self.front }
@@ -996,13 +996,8 @@ final class Session {
                 }
             }
             // This reads the screen and can wait for a slow app.
-            let (aim, unsure) = await Task.detached {
-                let aim = hands.danger(step, on: area)
-                guard aim.effect == .none, [.click, .doubleClick].contains(step.action), let point = step.point(in: area), aim.unknown else { return (aim, false) }
-                if hands.silent(at: point) { return (aim, true) }
-                // It answers now, so what it is counts.
-                return (hands.danger(step, on: area), false)
-            }.value
+            // An unknown button is no reason to ask. What sends, pays, deletes or agrees is.
+            let aim = await Task.detached { hands.danger(step, on: area) }.value
             var effect = aim.effect
             var real = false, fresh = false
             try check(mine)
@@ -1042,12 +1037,12 @@ final class Session {
                aim.document != focus?.document {
                 return try await retry("The page changed.")
             }
-            if step.action == .doubleClick, effect != .none || unsure {
+            if step.action == .doubleClick, effect != .none {
                 notes.append("Use a single click for this action. Nothing was double-clicked.")
                 break
             }
             let prior = approvals
-            if effect != .none || unsure {
+            if effect != .none {
                 // They may have just said “make it Friday”.
                 if thinks, hasNews {
                     notes.append("That step and what came after it were not done yet, because the person has just said something. Read it first.")
@@ -1089,7 +1084,7 @@ final class Session {
                 }
             }
             if let point = step.point(in: area) {
-                if effect == .none && !unsure { await pointer.go(to: point, in: hands.window) }
+                if effect == .none { await pointer.go(to: point, in: hands.window.map { aim.route?.window ?? $0 }) }
                 try check(mine)
                 if step.action != .move { pointer.press() }
             }
@@ -1145,7 +1140,7 @@ final class Session {
                                              look: changed || real || route.menu || !displayArea.contains(route.point) ? nil : seen, item: step.item)
             }
             if tracksOpen, let window = hands.window,
-               let opened = await Task.detached(operation: { Hands.Window.active(window.owner) }).value,
+               let opened = await Task.detached(operation: { Hands.Window.main(window.owner) }).value,
                !existing.contains(opened.id), opened.id != window.id {
                 try check(mine)
                 hands.window = opened
