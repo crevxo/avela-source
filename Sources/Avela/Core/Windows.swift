@@ -211,17 +211,21 @@ extension Hands.Window {
     var current: Self? { Self.list(.optionIncludingWindow, id, everything: true).first { $0.owner == owner && $0.id == id } }
     /// What its app has open over it, such as a menu or a bubble, from front to back.
     var pops: [Self] {
-        let above = Self.list(everything: true).prefix { $0.id != id }.filter {
-            $0.owner == owner && $0.frame.intersects(frame) && $0.frame.width * $0.frame.height < frame.width * frame.height * 0.9
+        let stack = Self.list(everything: true)
+        guard let index = stack.firstIndex(of: self) else { return [] }
+        let above = stack[..<index].filter {
+            $0.owner == owner && $0.frame.intersects(frame) && ($0.menu || $0.frame.width * $0.frame.height < frame.width * frame.height * 0.9)
         }
         if above.isEmpty { return [] }
         // Another normal window of that app may be the one the person is in.
         let app = AXUIElementCreateApplication(owner)
         AXUIElementSetMessagingTimeout(app, 0.2)
-        let normal = ((Hands.value(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []).filter {
-            Hands.value($0, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole
+        guard let windows = Hands.value(app, kAXWindowsAttribute) as? [AXUIElement],
+              windows.contains(where: matches) else { return above.filter(\.menu) }
+        return above.filter { pop in
+            guard let candidate = windows.first(where: pop.matches) else { return true }
+            return Hands.value(candidate, kAXSubroleAttribute) as? String != kAXStandardWindowSubrole
         }
-        return above.filter { pop in !normal.contains { pop.matches($0) } }
     }
     var inFront: Bool {
         NSWorkspace.shared.frontmostApplication?.processIdentifier == owner && isActive
@@ -251,11 +255,12 @@ extension Hands.Window {
         guard pid != getpid() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.2)
-        let windows = list().filter { $0.owner == pid }
+        let windows = list(everything: true).filter { $0.owner == pid }
         if let focused = Hands.element(app, kAXFocusedWindowAttribute) ?? Hands.element(app, kAXMainWindowAttribute) {
             return windows.first { $0.matches(focused) }
         }
-        return windows.count == 1 ? windows.first : nil
+        let normal = list().filter { $0.owner == pid }
+        return normal.count == 1 ? normal.first : nil
     }
     /// The window to work in, and not a menu or bubble that is open over it.
     static func main(_ pid: pid_t) -> Self? {

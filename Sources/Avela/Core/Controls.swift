@@ -223,21 +223,22 @@ enum Scan {
         }
         var open: [(element: AXUIElement, parts: [CGRect], page: Bool, late: Bool)] = []
         var next: [(item: AXUIElement, room: CGRect, window: Int)] = []
+        let pops = only?.pops ?? []
         for window in raw as? [AXUIElement] ?? [] {
-            guard only?.matches(window) != false, value(window, kAXMinimizedAttribute) as? Bool != true, let frame = frame(window), frame.intersects(area) else { continue }
+            guard only?.matches(window) != false || pops.contains(where: { $0.matches(window) }), value(window, kAXMinimizedAttribute) as? Bool != true, let frame = frame(window), frame.intersects(area) else { continue }
             let parts = visible(frame, of: pid, windows, area)
             if parts.isEmpty, !covered { continue }
             next.append((window, frame.intersection(area), open.count))
             open.append((window, parts, false, false))
         }
 
-        if only != nil, open.isEmpty {
+        if let only, !open.contains(where: { only.matches($0.element) }) {
             result.unread = [area]
             result.busy = [pid]
         }
         // The field with the keyboard matters most, so it comes first.
         if let focused = element(app, kAXFocusedUIElementAttribute),
-           element(focused, kAXWindowAttribute).flatMap({ only?.matches($0) }) != false,
+           element(focused, kAXWindowAttribute).flatMap({ only?.holds($0) }) != false,
            string(focused, kAXSubroleAttribute) == kAXSecureTextFieldSubrole {
             if let frame = frame(focused) {
                 result.secrets.append(Secret(pid: pid, frame: frame, focused: true, window: element(focused, kAXWindowAttribute), rank: rank))
@@ -280,7 +281,7 @@ enum Scan {
             next += children.map { ($0, inner, window) }
         }
         for rest in next[at...] { open[rest.window].late = true }
-        for window in open where window.late || (web && !window.page) {
+        for window in open where window.late || (web && !window.page && only?.matches(window.element) != false) {
             result.unread += window.parts
             result.busy = [pid]
         }

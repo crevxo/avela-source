@@ -43,7 +43,8 @@ actor Eyes {
         }
         // Drawing the black boxes must not fail quietly.
         // What couldn't be read may have a password in it, so it is covered too.
-        guard let image = Self.cover(raw, (scan.secrets + late.secrets).map(\.frame) + scan.unread + (window == nil ? [] : late.unread), area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
+        let unread = scan.unread + (window == nil ? [] : late.unread)
+        guard let image = Self.cover(raw, (scan.secrets + late.secrets).map(\.frame) + unread, area), let jpeg = Self.jpeg(image), let look = Look(raw) else {
             throw Trouble("The picture of the screen didn't work. Try again.")
         }
         // Compare with the picture that set the look, so slow changes still add up.
@@ -98,7 +99,11 @@ actor Eyes {
             let list = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
             guard let item = list.windows.first(where: { $0.windowID == window.id && $0.owningApplication?.processID == window.owner }),
                   item.frame == area else { throw Trouble("The task window moved or closed.") }
-            let ids = Set(window.pops.map(\.id)), pops = list.windows.filter { ids.contains($0.windowID) }
+            let overlays = window.pops
+            let pops = list.windows.filter { item in
+                item.owningApplication?.processID == window.owner &&
+                    overlays.contains { $0.id == item.windowID && $0.frame == item.frame }
+            }
             if !pops.isEmpty, let screen = list.displays.first(where: { $0.frame.contains(area) }) {
                 // With the menu that is open over it, and nothing else that is there.
                 filter = SCContentFilter(display: screen, including: [item] + pops)

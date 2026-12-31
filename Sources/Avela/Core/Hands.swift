@@ -15,6 +15,10 @@ final class Hands: @unchecked Sendable {
 
     let takeover: Takeover
     let background: Bool
+    // A confined trial may only post directly to its own helper. The verifier
+    // ends the process on a mismatch, including during deferred releases.
+    typealias Verify = @Sendable (Window?, pid_t?) -> Void
+    private let verify: Verify?
     private var taskWindow: Window?
     var window: Window? {
         get { appLock.withLock { taskWindow } }
@@ -42,7 +46,8 @@ final class Hands: @unchecked Sendable {
         set { appLock.withLock { pendingApp = newValue } }
     }
 
-    init(takeover: Takeover = Takeover(), background: Bool = false, window: Window? = nil) {
+    init(takeover: Takeover = Takeover(), background: Bool = false, window: Window? = nil, verify: Verify? = nil) {
+        self.verify = verify
         self.takeover = takeover
         self.background = background
         taskWindow = window
@@ -60,6 +65,12 @@ final class Hands: @unchecked Sendable {
     func perform(_ step: Step, on area: CGRect, sure: Bool = false, quick: Bool = false,
                  focus: Focus? = nil, since: Int? = nil, aim: Aim? = nil, real: Bool = false, drawn: Pointer? = nil,
                  stop: @escaping @Sendable () -> Bool) async throws -> String? {
+        if let verify {
+            verify(window, window?.owner)
+            guard [.click, .doubleClick, .rightClick, .scroll, .type].contains(step.action),
+                  !real, step.action == .type || (aim?.route?.menu == false && aim?.route?.needsMouse == false)
+            else { throw Trouble("This trial requires direct events.") }
+        }
         if step.action.draws { return nil }
         try check(stop)
         let acts = since ?? takeover.mouse.acts
@@ -75,8 +86,9 @@ final class Hands: @unchecked Sendable {
             let keys = step.action == .press || step.action == .type
             guard window.current == window else { throw Shared("The task window changed.") }
             let direct = !window.inFront
-            let share = real || aim?.route?.needsMouse == true || aim?.route?.menu == true || step.action == .window
+            let share = real || aim?.route?.needsMouse == true || step.action == .window
                 || needsFront(window) || (keys && !window.isActive)
+            if verify != nil && (share || !direct) { throw Trouble("This step would require the foreground.") }
             if share && direct {
                 let document = Self.document(in: window)
                 return try await borrow(window, stop) { acts in
@@ -114,8 +126,11 @@ final class Hands: @unchecked Sendable {
                 }
                 try watch()
                 if route.menu {
-                    if try !Self.pressMenu(route, check: watch) {
-                        try await pointer(step, spot, area, acts, expected, stop)
+                    if try direct || !Self.pressMenu(route, check: watch) {
+                        guard Direct.available else { throw Shared("The menu could not be pressed.") }
+                        try await route.send(pointer: drawn, covered: direct, verify: verify, check: watch) {
+                            danger(step, on: area) == expected
+                        }
                     }
                 } else {
                     if !direct, ![.move, .scroll].contains(step.action) {
@@ -124,9 +139,10 @@ final class Hands: @unchecked Sendable {
                               route.end.map({ Self.window(at: $0) == route.window }) ?? true
                         else { throw Shared("The window changed.") }
                     }
-                    try await route.send(pointer: drawn, covered: direct, check: watch) {
+                    try await route.send(pointer: drawn, covered: direct, verify: verify, check: watch) {
                         step.action == .scroll || danger(step, on: area) == expected
                     }
+                    if direct, step.action == .click { try await focusField(at: spot, stop) }
                 }
             } else {
                 try await pointer(step, spot, area, acts, expected, stop)
@@ -195,6 +211,7 @@ final class Hands: @unchecked Sendable {
     private func post(_ event: CGEvent, _ flags: CGEventFlags, to pid: pid_t? = nil) {
         event.flags = flags
         event.setIntegerValueField(.eventSourceUserData, value: Self.mark)
+        verify?(window, pid)
         if let pid { return event.postToPid(pid) }
         event.post(tap: .cghidEventTap)
     }
@@ -736,7 +753,7 @@ final class Hands: @unchecked Sendable {
             }
             try await pause(0.15, stop)
             for attempt in 0..<60 {
-                if let opened = Window.active(app.processIdentifier) {
+                if let opened = Window.main(app.processIdentifier) {
                     try check(stop)
                     window = opened
                     return app
@@ -843,6 +860,15 @@ final class Hands: @unchecked Sendable {
         return Place(window: window, role: control?.role, name: control?.name, frame: hit.flatMap { Scan.frame($0) })
     }
 
+    /// In the background, some text fields take a click but not the cursor. Then they get it this way.
+    private func focusField(at point: CGPoint, _ stop: () -> Bool) async throws {
+        guard let window, let field = hitTarget(at: point, in: aimed(at: point)),
+              Self.writable.contains(Self.string(field, kAXRoleAttribute) ?? "") else { return }
+        try await pause(0.05, stop)
+        if let now = Self.focus(in: window), CFEqual(now, field) { return }
+        AXUIElementSetAttributeValue(field, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        try await pause(0.03, stop)
+    }
     /// The control under a point. Values are never read, because they can be private.
     func target(at point: CGPoint) -> (role: String, name: String)? {
         hitTarget(at: point, in: aimed(at: point)).flatMap(Self.control)
@@ -852,7 +878,12 @@ final class Hands: @unchecked Sendable {
         if let window {
             let parent = Self.element(hit, kAXWindowAttribute)
             // Not every menu says which window it is in.
-            if let target, target != window { return parent.map { target.matches($0) || window.matches($0) } ?? true ? hit : nil }
+            if let target, target != window {
+                if let parent, target.matches(parent) { return hit }
+                guard parent == nil || parent.map(window.matches) == true,
+                      Self.control(hit).map({ Self.menuRoles.contains($0.role) }) == true else { return nil }
+                return hit
+            }
             guard let parent, window.matches(parent) else { return nil }
         }
         return hit

@@ -53,6 +53,16 @@ struct WorkTests {
         #expect(!answer5)
     }
 
+    @Test func linkAccessStaysWithTheNamedDocument() throws {
+        var step = doc
+        step.count = 1
+        step.group = "Budget doc"
+        step.item = step.group
+        let job = try #require(Consent.Job(step, effect: .agree, app: "Safari"))
+        #expect(job.requested("Give anyone with the link commenter access on Budget doc"))
+        #expect(!job.requested("Give anyone with the link commenter access on Diary doc"))
+    }
+
     @Test func oneDocAndThirtyMore() throws {
         let args: [String: Any] = [
             "action": "click", "control": 1, "effect": "agree", "group": "these 31 docs", "count": 31,

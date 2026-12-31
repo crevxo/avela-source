@@ -18,6 +18,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var memory: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if SideTrial.start() { return }
         if let i = CommandLine.arguments.firstIndex(of: "--gallery"), CommandLine.arguments.count > i + 1 {
             Sounds.shared.quiet = true
             Gallery(self).run(CommandLine.arguments[i + 1])

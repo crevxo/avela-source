@@ -1042,7 +1042,7 @@ final class Session {
                 break
             }
             let prior = approvals
-            if effect != .none {
+            if effect != .none && effect != .move {
                 // They may have just said “make it Friday”.
                 if thinks, hasNews {
                     notes.append("That step and what came after it were not done yet, because the person has just said something. Read it first.")
@@ -1056,7 +1056,7 @@ final class Session {
                     try await Task.sleep(for: .milliseconds(15))
                 }
                 // They see what it is about before they are asked.
-                if let point = step.point(in: area) { await pointer.go(to: point, in: hands.window) }
+                if let point = step.point(in: area) { await pointer.go(to: point, in: hands.window.map { aim.route?.window ?? $0 }) }
                 let before = await scene(step, area)
                 try check(mine)
                 if (aim.route != nil && before.document != aim.document) || stale || (thinks && hasNews) || early != nil || !settled.isEmpty {
@@ -1084,7 +1084,7 @@ final class Session {
                 }
             }
             if let point = step.point(in: area) {
-                if effect == .none { await pointer.go(to: point, in: hands.window.map { aim.route?.window ?? $0 }) }
+                if effect == .none || effect == .move { await pointer.go(to: point, in: hands.window.map { aim.route?.window ?? $0 }) }
                 try check(mine)
                 if step.action != .move { pointer.press() }
             }
@@ -1135,16 +1135,22 @@ final class Session {
             }
             if let route = aim.route {
                 if hands.background, [.click, .doubleClick, .rightClick].contains(route.action),
-                   let current = route.window.current { hands.window = current }
+                   let current = (hands.window ?? route.window).current { hands.window = current }
                 lastPointer = Direct.Attempt(turn: mine, route: route, effect: effect,
                                              look: changed || real || route.menu || !displayArea.contains(route.point) ? nil : seen, item: step.item)
             }
-            if tracksOpen, let window = hands.window,
-               let opened = await Task.detached(operation: { Hands.Window.main(window.owner) }).value,
-               !existing.contains(opened.id), opened.id != window.id {
-                try check(mine)
-                hands.window = opened
-                lastPointer = nil
+            if tracksOpen, let window = hands.window {
+                // Mouse-up is queued in the other process. Give it a chance to open its window.
+                if [.click, .doubleClick].contains(step.action) {
+                    try await Task.sleep(for: .milliseconds(80))
+                    try check(mine)
+                }
+                if let opened = await Task.detached(operation: { Hands.Window.main(window.owner) }).value,
+                   !existing.contains(opened.id), opened.id != window.id, !window.pops.contains(where: { $0.id == opened.id }) {
+                    try check(mine)
+                    hands.window = opened
+                    lastPointer = nil
+                }
             }
             try check(mine)
             acted = acted || step.action.acts
@@ -1294,9 +1300,7 @@ final class Session {
         var address = document.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         address?.fragment = nil
         let path = address?.string ?? document?.absoluteString
-        let named = target.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
-        let specific = effect == .delete && named.hasSuffix(" " + step.item.lowercased())
-        if let job, !undoing, !fresh, job.access || specific || approvals.confirmedByPerson(job),
+        if let job, !undoing, !fresh || job.access,
            approvals.allow(job, item: step.item, target: target, document: path) { return true }
         let scoped = job.flatMap {
             $0.question.count <= 500 && $0.fits(target, item: step.item)
@@ -1307,7 +1311,7 @@ final class Session {
         let label = target.filter { !$0.unicodeScalars.contains(where: { $0.properties.isBidiControl }) }.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let detail = label.isEmpty ? "" : " (\(label.prefix(100)))"
         let background = hands.separate
-        let how = background ? "Click to " : "Press Tab to "
+        let how = "Press Tab to "
         let prompt = (scoped?.question ?? how + action + detail) + " · \(location)"
         agent.phase = .paused
         Sounds.shared.play(.ask)

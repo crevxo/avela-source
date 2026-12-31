@@ -53,7 +53,11 @@ struct Direct: Equatable, Sendable {
         event.postToPid(window.owner)
     }
 
-    func send(pointer: Pointer?, covered: Bool = false, check: () throws -> Void, onTarget: () -> Bool) async throws {
+    func send(pointer: Pointer?, covered: Bool = false, verify: Hands.Verify? = nil, check: () throws -> Void, onTarget: () -> Bool) async throws {
+        func post(_ event: CGEvent, at point: CGPoint) {
+            verify?(window, window.owner)
+            self.post(event, at: point)
+        }
         var number = 0, began = false
         func event(_ type: NSEvent.EventType, at p: CGPoint, count: Int = 0) throws -> CGEvent {
             let local = Self.local(p, in: window.frame, flipped: true)
@@ -85,6 +89,8 @@ struct Direct: Equatable, Sendable {
                 guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                           wheel1: Int32(-part), wheel2: 0, wheel3: 0)
                 else { throw Trouble("Couldn't scroll.") }
+                // A scroll doesn't know its window by itself, and AppKit drops it then.
+                if let field = CGEventField(rawValue: 51) { wheel.setIntegerValueField(field, value: Int64(window.id)) }
                 post(wheel, at: point)
                 began = true
                 left -= part

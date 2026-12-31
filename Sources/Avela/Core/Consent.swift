@@ -157,7 +157,7 @@ extension Consent {
 
         /// Nobody says it the same way twice. Who, the role, the kind of thing and how many have to be right.
         private func plainly(_ request: String) -> Bool {
-            guard audience == "anyone with the link", collection || count == 1, group.lowercased().contains("doc"),
+            guard audience == "anyone with the link", collection || (count == 1 && request.contains(group.lowercased())), group.lowercased().contains("doc"),
                   request.firstMatch(of: #/\b(?:anyone|anybody|everyone) (?:with|w|w/|who has|that has|having) ?(?:the |a )?link\b/#) != nil,
                   request.firstMatch(of: #/\b(?:docs?|documents?)\b/#) != nil,
                   request.firstMatch(of: #/^(?:give|let|make|set|share|allow|change|turn|add)\b/#) != nil else { return false }
@@ -215,7 +215,6 @@ extension Consent {
     struct Approvals {
         private var grants: [Job: [String: String]] = [:]
         private var completed: [Job: Set<String>] = [:]
-        private var confirmed: Set<Job> = []
         private var request = ""
         private(set) var declined = false
         var used: Int { grants.values.reduce(0) { $0 + $1.count } }
@@ -236,7 +235,6 @@ extension Consent {
             self = Approvals()
             declined = true
         }
-        func confirmedByPerson(_ job: Job) -> Bool { confirmed.contains(job) }
         func available(_ job: Job, item: String, document: String?) -> Bool {
             guard job.includes(item) else { return false }
             let items = grants[job] ?? [:]
@@ -250,7 +248,6 @@ extension Consent {
         mutating func allow(_ job: Job, item: String, target: String, document: String? = nil, yes: Bool = false) -> Bool {
             guard !declined, available(job, item: item, document: document), job.fits(target, item: item),
                   yes || grants[job] != nil || (grants.isEmpty && job.requested(request)) else { return false }
-            if yes { confirmed.insert(job) }
             grants[job, default: [:]][item] = document ?? ""
             if job.access && ["done", "save", "save changes"].contains(target.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)) {
                 completed[job, default: []].insert(item)
